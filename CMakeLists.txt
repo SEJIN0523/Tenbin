@@ -104,6 +104,10 @@ if(TENBIN_BUILD_GUI)
         set(f src/gui/qml/${name}.qml)
         # Keep every file at the module root: qrc:/TenbinUi/<Name>.qml next to its qmldir.
         set_source_files_properties(${f} PROPERTIES QT_RESOURCE_ALIAS ${name}.qml)
+        if(Qt6_VERSION VERSION_LESS 6.5)
+            # qmlcachegen in Qt 6.4 can crash on Canvas code; compile QML at run time instead.
+            set_source_files_properties(${f} PROPERTIES QT_QML_SKIP_CACHEGEN TRUE)
+        endif()
         list(APPEND TENBIN_QML_FILES ${f})
     endforeach()
     set_source_files_properties(src/gui/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)

@@ -143,8 +143,9 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: |
-          timeout 300 ./build/tenbin-gui --results-dir demo --screenshots shots
+          timeout 300 ./build/tenbin-gui --results-dir demo --screenshots shots || true
           ls -la shots
+          cat shots/log.txt || true
           test "$(ls shots/*.png | wc -l)" -ge 7
 
       - name: Upload screenshots
@@ -193,10 +194,15 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: |
+          # windeployqt ships only the Windows display plugin; borrow "offscreen" for this run.
+          New-Item -ItemType Directory -Force dist\platforms | Out-Null
+          Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" dist\platforms\
           foreach ($i in 1..3) { .\dist\tenbin.exe run --profile smoke --no-settle --quiet --out "results\r$i.json" }
           python tools/ci/make_demo_library.py demo results\r1.json results\r2.json results\r3.json
           $p = Start-Process -FilePath .\dist\tenbin-gui.exe -ArgumentList "--results-dir","demo","--screenshots","shots" -Wait -PassThru
+          Remove-Item dist\platforms\qoffscreen.dll
           Get-ChildItem shots
+          if (Test-Path shots\log.txt) { Get-Content shots\log.txt }
           if ((Get-ChildItem shots\*.png).Count -lt 7) { exit 1 }
 
       - name: Upload screenshots

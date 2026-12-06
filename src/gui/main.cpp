@@ -4,6 +4,7 @@
 //   tenbin-gui --screenshots DIR       render every page to PNG and exit (CI)
 // SPDX-License-Identifier: MIT
 #include <QDir>
+#include <QFile>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -11,6 +12,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -18,6 +20,16 @@
 #include "backend.hpp"
 
 namespace {
+
+QString g_log_path;
+
+// In screenshot mode every Qt message (QML errors included) also goes to a file.
+void log_handler(QtMsgType, const QMessageLogContext&, const QString& msg) {
+    std::fprintf(stderr, "%s\n", msg.toLocal8Bit().constData());
+    if (g_log_path.isEmpty()) return;
+    QFile f(g_log_path);
+    if (f.open(QIODevice::Append | QIODevice::Text)) f.write((msg + "\n").toUtf8());
+}
 
 // Renders each page in turn, then a short real run, then quits.
 void schedule_screenshots(QQuickWindow* win, QObject* root, Backend* backend, const QString& dir) {
@@ -58,6 +70,13 @@ void schedule_screenshots(QQuickWindow* win, QObject* root, Backend* backend, co
 int main(int argc, char* argv[]) {
     // The engine uses "tenbin __noop" to time process launches; never open a window for it.
     if (argc > 1 && std::strcmp(argv[1], "__noop") == 0) return 0;
+
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], "--screenshots") == 0) {
+            QDir().mkpath(QString::fromLocal8Bit(argv[i + 1]));
+            g_log_path = QString::fromLocal8Bit(argv[i + 1]) + "/log.txt";
+            qInstallMessageHandler(log_handler);
+        }
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("Tenbin");
