@@ -44,7 +44,9 @@ configure_file(src/core/version.hpp.in ${CMAKE_BINARY_DIR}/generated/version.hpp
 # operating systems, so the binary must not be tuned to one machine.
 if(MSVC)
     set(TENBIN_WARNINGS /W4 /permissive- /utf-8 /wd4996)
-    if(TENBIN_PORTABLE)
+    if(TENBIN_PORTABLE AND NOT TENBIN_BUILD_GUI)
+        # Static C runtime for the stand-alone CLI. The GUI uses Qt's DLLs, so it
+        # (and the CLI shipped with it) use the shared runtime like Qt does.
         set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     endif()
 else()
