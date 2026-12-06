@@ -104,7 +104,7 @@ OS끼리 전력을 비교할 때는 **같은 방법**으로 잰 결과끼리만 
 
 ## 로드맵
 
-[docs/roadmap.md](docs/roadmap.md) — Phase 2 SQLite 이력 + HTML/CSV 보고서, Phase 3 Qt 6 GUI, Phase 4 AppImage/릴리스와 추가 측정.
+[docs/roadmap.md](docs/roadmap.md) — Phase 2 SQLite 이력 + HTML/CSV 보고서 + 용도별 OS 추천, Phase 3 Qt Quick GUI, Phase 4 AppImage/릴리스와 추가 측정.
 
 ## 라이선스
 
