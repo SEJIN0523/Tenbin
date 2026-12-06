@@ -276,6 +276,18 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
             std::this_thread::sleep_for(std::chrono::duration<double>(ctx.profile.cooldown_s));
     }
 
+    // Noisy throughput tests make OS comparisons unreliable: say which ones.
+    std::string noisy;
+    for (const auto& t : tests.as_array()) {
+        const auto* cat = t.find("category");
+        const auto* cv = t.at_path("stats.cv");
+        if (cat && cat->string_or("") == "performance" && cv && cv->is_number() && cv->as_number() > 0.10)
+            noisy += (noisy.empty() ? "" : ", ") + t.find("id")->as_string() + " (cv " +
+                     format_value(cv->as_number() * 100) + " %)";
+    }
+    if (!noisy.empty())
+        warnings.push_back("unsteady results: " + noisy +
+                           ". Plug in AC, close other programs and run again; compare medians of 3 runs");
     cond["end_temp_c"] = platform::cpu_temp_c();
     cond["warnings"] = warnings;
     doc["conditions"] = cond;

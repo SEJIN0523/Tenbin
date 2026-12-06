@@ -354,7 +354,11 @@ int cmd_hwinfo(Args& a) {
                 return v->is_number() ? format_value(v->as_number()) : v->as_string();
             };
             const double mb = x.find("size_mb")->number_or_none().value_or(0);
-            line(g("locator").c_str(), format_value(mb / 1024.0) + " GiB " + g("type") + "  " + g("speed_mts") +
+            // Some firmware names every slot "DIMM 0"; the bank tells them apart.
+            std::string where = g("locator");
+            if (g("bank") != "-") where += " (" + g("bank") + ")";
+            std::cout << "  " << where << "\n";
+            line("", format_value(mb / 1024.0) + " GiB " + g("type") + "  " + g("speed_mts") +
                                            " MT/s (running " + g("configured_mts") + ")  " + g("manufacturer") + " " +
                                            g("part_number"));
         }
