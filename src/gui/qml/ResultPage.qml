@@ -20,7 +20,7 @@ Page {
     title: has ? (r.system.os.pretty_name + (r.run.label ? " · " + r.run.label : "")) : "결과"
     subtitle: has ? [Theme.date(r.run.started_at) + " UTC", Theme.profileName(r.run.profile),
                      Math.round(r.run.duration_s / 60) + "분", Theme.powerName(r.system.power.source),
-                     r.run.frontend === "gui" ? "앱에서 측정" : "명령줄에서 측정"].join("  ·  ") : ""
+                     r.run.frontend === "gui-quiet" ? "앱에서 측정 (조용한 측정)" : r.run.frontend === "gui-live" ? "앱에서 측정 (실시간 그래프)" : r.run.frontend === "gui" ? "앱 안에서 측정" : "명령줄에서 측정"].join("  ·  ") : ""
 
     // ----------------------------------------------------------- empty
     Card {
