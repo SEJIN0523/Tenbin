@@ -101,3 +101,4 @@ tenbin recommend                        # 이 PC의 OS들을 용도별로 순위
 | `could not download` 경고 | 인터넷 연결 확인. 결과는 내 PC에 남아 있으니 나중에 다시 `tenbin sync` |
 | 보고서가 안 바뀜 | 결과 저장소의 **Actions** 탭에서 `report` 실행이 실패했는지 확인 |
 | 다른 PC에서 잰 결과가 `recommend`에 안 나옴 | 하드웨어가 다르면 따로 묶입니다. 같은 PC의 OS끼리만 순위를 매깁니다 |
+| 배터리로 잰 결과가 안 보임 | AC와 배터리 결과는 절대 섞지 않습니다. `tenbin recommend --power battery`, 보고서의 "배터리" 칸을 보세요 |

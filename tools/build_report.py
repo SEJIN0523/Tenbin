@@ -178,7 +178,13 @@ def load(runs_dir):
     return docs
 
 
+def power_of(d):
+    p = get(d, "system.power.source") or "ac"
+    return "ac" if p == "unknown" else p
+
+
 def analyse(docs, n_runs):
+    """Per machine, per power source (AC and battery are never mixed): newest N runs per OS, merged."""
     machines = []
     by_fp = defaultdict(list)
     for d in docs:
@@ -186,15 +192,19 @@ def analyse(docs, n_runs):
     for fp, ds in sorted(by_fp.items(), key=lambda kv: -len(kv[1])):
         profiles = Counter(get(d, "run.profile") for d in ds if get(d, "run.profile") != "stress")
         profile = "standard" if "standard" in profiles else (profiles.most_common(1)[0][0] if profiles else None)
-        groups = defaultdict(list)
-        for d in reversed(ds):  # newest first
-            if get(d, "run.profile") == profile and len(groups[os_key(d)]) < n_runs:
-                groups[os_key(d)].append(d)
-        merged = [merge(g) for g in groups.values()]
-        merged.sort(key=lambda m: m["os"])
+        views = []
+        for power in ("ac", "battery"):
+            groups = defaultdict(list)
+            for d in reversed(ds):  # newest first
+                if get(d, "run.profile") == profile and power_of(d) == power and len(groups[os_key(d)]) < n_runs:
+                    groups[os_key(d)].append(d)
+            if not groups:
+                continue
+            merged = sorted((merge(g) for g in groups.values()), key=lambda m: m["os"])
+            views.append({"power": power, "merged": merged,
+                          "rankings": [(p, rank(merged, p)) for p in PRESETS] if len(merged) >= 2 else []})
         machines.append({
-            "fingerprint": fp, "name": machine_name(ds[-1]), "profile": profile, "docs": ds,
-            "merged": merged, "rankings": [(p, rank(merged, p)) for p in PRESETS] if len(merged) >= 2 else [],
+            "fingerprint": fp, "name": machine_name(ds[-1]), "profile": profile, "docs": ds, "views": views,
             "stress": [d for d in reversed(ds) if get(d, "run.profile") == "stress"],
             "details": get(ds[-1], "system.hardware.details"),
         })
@@ -279,6 +289,55 @@ def rank_label(r):
     return ("공동 " if r["tied"] else "") + f"{r['rank']}위"
 
 
+POWER_KO = {"ac": "AC 전원", "battery": "배터리"}
+
+
+def md_view(v):
+    """Scores, recommendation and per-test medians for one power source."""
+    merged, rankings = v["merged"], v["rankings"]
+    L = [f"### {POWER_KO.get(v['power'], v['power'])} — OS별 점수", "",
+         "| OS | 측정 | 성능 | 최고성능 | 효율 | 반응성 | 마지막 측정 |", "|---|---:|---:|---:|---:|---:|---|"]
+    for x in merged:
+        eff = fmt(get(x, "scores.efficiency.value"))
+        if not get(x, "scores.efficiency.power_based"):
+            eff += " (부분)"
+        L.append(f"| {x['os']} | {x['runs']}회 | {fmt(get(x, 'scores.performance.value'))} | "
+                 f"{fmt(get(x, 'scores.performance.peak'))} | {eff} | "
+                 f"{fmt(get(x, 'scores.responsiveness.value'))} | {short_date(x['last'])} |")
+    L.append("")
+    if any(not get(x, "scores.efficiency.power_based") for x in merged):
+        L += ["> (부분) = 전력 센서 없이 측정. AC 연결 중인 노트북은 전력을 잴 수 없어 효율에 유휴 CPU와 유지율만 들어갑니다. "
+              "전력까지 비교하려면 배터리로 `--tag battery` 측정을 하세요.", ""]
+    if rankings:
+        L += [f"#### 용도별 추천 ({POWER_KO.get(v['power'], v['power'])})", "",
+              "| 용도 | 가중치 (성능/효율/반응성) | 순위 |", "|---|---|---|"]
+        for (pid, name, wp, we, wr), rows in rankings:
+            order = " → ".join(f"**{rank_label(r)}** {r['os']} ({r['total']:,.0f})" for r in rows)
+            L.append(f"| {name} | {wp*100:.0f} / {we*100:.0f} / {wr*100:.0f} | {order} |")
+        L += ["", "> 차이가 3 % 안이면 공동 순위입니다. 앱 호환성(Windows 전용 프로그램, 안티치트 게임, HWP)은 "
+                  "점수에 없으니 따로 판단하세요."]
+        if any(x["runs"] < 3 for x in merged):
+            L.append("> 3회 미만으로 잰 OS가 있습니다. OS마다 3번 재면 순위가 더 믿을 만해집니다.")
+        L.append("")
+    elif len(merged) == 1:
+        L += ["> 추천 순위는 같은 기계에서 OS가 2개 이상 측정되면 나타납니다.", ""]
+    ids = [t["id"] for t in merged[0]["tests"]]
+    L += ["<details><summary>테스트별 중간값</summary>", "",
+          "| 테스트 | 단위 | " + " | ".join(x["os"] for x in merged) + " |", "|---|---|" + "---:|" * len(merged)]
+    for tid in ids:
+        vals, unit, higher = [], "", True
+        for x in merged:
+            t = next((t for t in x["tests"] if t.get("id") == tid), {})
+            unit, higher = t.get("unit", unit), t.get("direction") == "higher_is_better"
+            vals.append(t.get("value") if t.get("status") == "ok" else None)
+        nums = [n for n in vals if isinstance(n, (int, float))]
+        best = (max(nums) if higher else min(nums)) if len(nums) > 1 else None
+        cells = [f"**{fmt(n)}**" if n is not None and n == best else fmt(n) for n in vals]
+        L.append(f"| {tid} | {unit} | " + " | ".join(cells) + " |")
+    L += ["", "</details>", ""]
+    return L
+
+
 def markdown(machines, total, now):
     L = ["# Tenbin 결과 보고서", "",
          f"_자동 생성 {now} UTC · 결과 {total}개 · 기계 {len(machines)}대 · "
@@ -292,45 +351,8 @@ def markdown(machines, total, now):
         gpus = ", ".join(g.get("name", "") for g in (get(m, "details.gpus") or []))
         if mem or gpus:
             L += [f"메모리 {mem or '-'} · GPU {gpus or '-'}", ""]
-        if m["merged"]:
-            L += ["### OS별 점수", "", "| OS | 측정 | 성능 | 최고성능 | 효율 | 반응성 | 마지막 측정 |",
-                  "|---|---:|---:|---:|---:|---:|---|"]
-            for x in m["merged"]:
-                eff = fmt(get(x, "scores.efficiency.value"))
-                if not get(x, "scores.efficiency.power_based"):
-                    eff += " (부분)"
-                L.append(f"| {x['os']} | {x['runs']}회 | {fmt(get(x, 'scores.performance.value'))} | "
-                         f"{fmt(get(x, 'scores.performance.peak'))} | {eff} | "
-                         f"{fmt(get(x, 'scores.responsiveness.value'))} | {short_date(x['last'])} |")
-            L.append("")
-        if m["rankings"]:
-            L += ["### 용도별 추천", "", "| 용도 | 가중치 (성능/효율/반응성) | 순위 |", "|---|---|---|"]
-            for (pid, name, wp, we, wr), rows in m["rankings"]:
-                order = " → ".join(f"**{rank_label(r)}** {r['os']} ({r['total']:,.0f})" for r in rows)
-                L.append(f"| {name} | {wp*100:.0f} / {we*100:.0f} / {wr*100:.0f} | {order} |")
-            L += ["", "> 차이가 3 % 안이면 공동 순위입니다. 앱 호환성(Windows 전용 프로그램, 안티치트 게임, HWP)은 "
-                      "점수에 없으니 따로 판단하세요."]
-            if any(r["partial"] for _, rows in m["rankings"] for r in rows):
-                L.append("> 일부 OS는 전력 센서 없이 측정되어 효율이 부분 점수입니다. 배터리 순위는 참고만 하세요.")
-            if any(x["runs"] < 3 for x in m["merged"]):
-                L.append("> 3회 미만으로 잰 OS가 있습니다. OS마다 3번 재면 순위가 더 믿을 만해집니다.")
-            L.append("")
-            # per-test medians
-            ids = [t["id"] for t in m["merged"][0]["tests"]]
-            L += ["<details><summary>테스트별 중간값</summary>", "",
-                  "| 테스트 | 단위 | " + " | ".join(x["os"] for x in m["merged"]) + " |",
-                  "|---|---|" + "---:|" * len(m["merged"])]
-            for tid in ids:
-                vals, unit, higher = [], "", True
-                for x in m["merged"]:
-                    t = next((t for t in x["tests"] if t.get("id") == tid), {})
-                    unit, higher = t.get("unit", unit), t.get("direction") == "higher_is_better"
-                    vals.append(t.get("value") if t.get("status") == "ok" else None)
-                nums = [v for v in vals if isinstance(v, (int, float))]
-                best = (max(nums) if higher else min(nums)) if len(nums) > 1 else None
-                cells = [f"**{fmt(v)}**" if v is not None and v == best else fmt(v) for v in vals]
-                L.append(f"| {tid} | {unit} | " + " | ".join(cells) + " |")
-            L += ["", "</details>", ""]
+        for v in m["views"]:
+            L += md_view(v)
         if m["stress"]:
             L += ["### 고부하 스트레스", "",
                   "| 날짜 | OS | 이름표 | 시간 | 계산 오류 | 유지율 | 스로틀 시작 | 안정 클럭 | 안정 / 최고 온도 | 안정 전력 | 지연 p99 |",
@@ -349,10 +371,11 @@ def markdown(machines, total, now):
                     f"{fmt(test_value(d, 'stress.retention', 'steady_power_w'))} W | "
                     f"{fmt(test_value(d, 'stress.latency_p99'))} µs |")
             L.append("")
-        L += ["### 최근 측정", "", "| 날짜 (UTC) | 프로필 | OS | 이름표 | 성능 | 효율 | 반응성 |",
-              "|---|---|---|---|---:|---:|---:|"]
+        L += ["### 최근 측정", "", "| 날짜 (UTC) | 프로필 | 전원 | OS | 이름표 | 성능 | 효율 | 반응성 |",
+              "|---|---|---|---|---|---:|---:|---:|"]
         for d in list(reversed(m["docs"]))[:15]:
-            L.append(f"| {short_date(get(d, 'run.started_at'))} | {get(d, 'run.profile')} | {os_name(d)} | "
+            L.append(f"| {short_date(get(d, 'run.started_at'))} | {get(d, 'run.profile')} | "
+                     f"{POWER_KO.get(power_of(d), power_of(d))} | {os_name(d)} | "
                      f"{get(d, 'run.label') or '-'} | {fmt(get(d, 'scores.performance.value'))} | "
                      f"{fmt(get(d, 'scores.efficiency.value'))} | {fmt(get(d, 'scores.responsiveness.value'))} |")
         L.append("")
@@ -376,27 +399,30 @@ def html_page(machines, total, now):
     for m in machines:
         parts.append(f"<section><h2>{e(m['name'])}</h2><p class=sub>지문 {e(m['fingerprint'])} · 프로필 "
                      f"{e(str(m['profile']))} · OS마다 최근 측정의 중간값</p>")
-        if m["merged"]:
-            parts.append("<div class=cards>")
-            for x in m["merged"]:
+        for v in m["views"]:
+            pw = POWER_KO.get(v["power"], v["power"])
+            parts.append(f"<h3>{e(pw)}</h3><div class=cards>")
+            for x in v["merged"]:
                 rows = "".join(f"<div class=row><span>{CAT_KO[c]}</span>{bar(get(x, f'scores.{c}.value'), COLORS[c])}</div>"
                                for c in CATS)
-                parts.append(f"<div class=card><h3>{e(x['os'])}</h3><p class=sub>{x['runs']}회 · 마지막 "
+                part = "" if get(x, "scores.efficiency.power_based") else " · 효율 부분"
+                parts.append(f"<div class=card><h3>{e(x['os'])}</h3><p class=sub>{x['runs']}회{part} · 마지막 "
                              f"{e(short_date(x['last']))}</p>{rows}</div>")
             parts.append("</div>")
-        if m["rankings"]:
-            parts.append("<h3>용도별 추천</h3><table><tr><th>용도</th><th>1순위부터</th></tr>")
-            for (pid, name, wp, we, wr), rows in m["rankings"]:
-                order = " → ".join(f"<b>{e(rank_label(r))}</b> {e(r['os'])} <span class=num>({r['total']:,.0f})</span>"
-                                   for r in rows)
-                parts.append(f"<tr><td>{e(name)}<br><small>{wp*100:.0f}/{we*100:.0f}/{wr*100:.0f}</small></td>"
-                             f"<td>{order}</td></tr>")
-            parts.append("</table><p class=sub>3 % 안의 차이는 공동 순위. 앱 호환성은 점수에 없습니다.</p>")
-        parts.append("<h3>최근 측정</h3><table><tr><th>날짜 (UTC)</th><th>프로필</th><th>OS</th><th>이름표</th>"
+            if v["rankings"]:
+                parts.append(f"<h3>용도별 추천 ({e(pw)})</h3><table><tr><th>용도</th><th>1순위부터</th></tr>")
+                for (pid, name, wp, we, wr), rows in v["rankings"]:
+                    order = " → ".join(f"<b>{e(rank_label(r))}</b> {e(r['os'])} <span class=num>({r['total']:,.0f})</span>"
+                                       for r in rows)
+                    parts.append(f"<tr><td>{e(name)}<br><small>{wp*100:.0f}/{we*100:.0f}/{wr*100:.0f}</small></td>"
+                                 f"<td>{order}</td></tr>")
+                parts.append("</table><p class=sub>3 % 안의 차이는 공동 순위. 앱 호환성은 점수에 없습니다.</p>")
+        parts.append("<h3>최근 측정</h3><table><tr><th>날짜 (UTC)</th><th>프로필</th><th>전원</th><th>OS</th><th>이름표</th>"
                      "<th>성능</th><th>효율</th><th>반응성</th></tr>")
         for d in list(reversed(m["docs"]))[:25]:
             parts.append("<tr>" + "".join(f"<td>{e(str(v))}</td>" for v in (
-                short_date(get(d, "run.started_at")), get(d, "run.profile"), os_name(d), get(d, "run.label") or "-",
+                short_date(get(d, "run.started_at")), get(d, "run.profile"), POWER_KO.get(power_of(d), power_of(d)),
+                os_name(d), get(d, "run.label") or "-",
                 fmt(get(d, "scores.performance.value")), fmt(get(d, "scores.efficiency.value")),
                 fmt(get(d, "scores.responsiveness.value")))) + "</tr>")
         parts.append("</table></section>")

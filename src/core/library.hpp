@@ -50,6 +50,7 @@ struct Selection {
     std::string fingerprint;      // empty: the current machine if it has results, else the most common
     std::string profile;          // empty: "standard" if present, else the most common non-stress profile
     int runs = 3;                 // newest N per OS
+    std::string power;            // "ac" / "battery"; empty: ac if present. Never mixed.
 };
 // Resolves empty fields of `sel` from the library.
 void resolve_selection(const std::vector<Saved>& all, const std::string& current_fp, Selection& sel);

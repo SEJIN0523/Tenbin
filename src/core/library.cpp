@@ -166,6 +166,17 @@ void resolve_selection(const std::vector<Saved>& all, const std::string& current
                                   return a.second < b.second;
                               })->first;
     }
+    if (sel.power.empty()) {
+        std::map<std::string, int> count;
+        for (const auto& s : all)
+            if (str_at(s.doc, "system.hardware.fingerprint") == sel.fingerprint)
+                count[str_at(s.doc, "system.power.source")]++;
+        if (count.count("ac") || count.empty()) sel.power = "ac";
+        else
+            sel.power = std::max_element(count.begin(), count.end(), [](auto& a, auto& b) {
+                            return a.second < b.second;
+                        })->first;
+    }
     if (sel.profile.empty()) {
         std::map<std::string, int> count;
         for (const auto& s : all)
@@ -182,7 +193,10 @@ void resolve_selection(const std::vector<Saved>& all, const std::string& current
 
 namespace {
 bool in_selection(const json::Value& d, const Selection& sel) {
-    return str_at(d, "system.hardware.fingerprint") == sel.fingerprint && str_at(d, "run.profile") == sel.profile;
+    std::string power = str_at(d, "system.power.source");
+    if (power == "unknown") power = "ac";
+    return str_at(d, "system.hardware.fingerprint") == sel.fingerprint && str_at(d, "run.profile") == sel.profile &&
+           (sel.power.empty() || power == sel.power);
 }
 }  // namespace
 

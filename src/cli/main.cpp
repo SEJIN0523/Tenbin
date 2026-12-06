@@ -40,9 +40,9 @@ commands:
   hwinfo     CPU-Z style hardware report (CPU, cache, memory modules, board, GPU, drives) [--json]
   sensors    check power / temperature / clock sensors with a live reading
   compare    compare two results:  tenbin compare BASE.json OTHER.json [--json]
-             or saved runs:         tenbin compare --latest windows hiyori [--runs 3]
+             or saved runs:         tenbin compare --latest windows hiyori [--runs 3] [--power ac|battery]
   history    list saved results [--os TEXT] [--profile NAME] [--limit N]
-  recommend  rank the OSes measured on this machine for each use case [--preset ID] [--runs 3]
+  recommend  rank the OSes measured on this machine for each use case [--preset ID] [--runs 3] [--power ac|battery]
   sync       share results through a private git repository (see docs/sync.md)
                tenbin sync --setup https://github.com/USER/tenbin-results.git
                tenbin sync [--import FILE...] [--no-push]
@@ -436,7 +436,7 @@ int cmd_history(Args& a) {
         return 0;
     }
     const std::string here = platform::hardware_info().find("fingerprint")->as_string();
-    std::cout << "  " << col("date (UTC)", 17) << col("profile", 9) << col("OS", 30) << col("label", 22)
+    std::cout << "  " << col("date (UTC)", 17) << col("profile", 9) << col("power", 8) << col("OS", 30) << col("label", 22)
               << col("perf", 6) << col("eff", 6) << col("resp", 6) << "machine\n";
     for (const auto* r : rows) {
         auto s = [&](const char* p) {
@@ -446,7 +446,7 @@ int cmd_history(Args& a) {
         std::string date = s("run.started_at");
         if (date.size() >= 16) date = date.substr(0, 10) + " " + date.substr(11, 5);
         const std::string fp = s("system.hardware.fingerprint");
-        std::cout << (fp == here ? "* " : "  ") << col(date, 17) << col(s("run.profile"), 9)
+        std::cout << (fp == here ? "* " : "  ") << col(date, 17) << col(s("run.profile"), 9) << col(s("system.power.source"), 8)
                   << col(os_display(r->doc), 30) << col(s("run.label"), 22) << col(score_of(r->doc, "performance"), 6)
                   << col(score_of(r->doc, "efficiency"), 6) << col(score_of(r->doc, "responsiveness"), 6)
                   << machine_display(r->doc) << "\n";
@@ -461,6 +461,10 @@ Selection parse_selection(Args& a, std::vector<std::string>& rest, std::string* 
         if (f == "--runs") sel.runs = std::max(1, std::stoi(a.value(f)));
         else if (f == "--profile") sel.profile = a.value(f);
         else if (f == "--machine") sel.fingerprint = a.value(f);
+        else if (f == "--power") {
+            sel.power = a.value(f);
+            if (sel.power != "ac" && sel.power != "battery") throw std::runtime_error("--power must be ac or battery");
+        }
         else if (preset && f == "--preset") *preset = a.value(f);
         else if (!f.empty() && f[0] == '-') throw std::runtime_error("unknown option " + f);
         else rest.push_back(f);
@@ -478,11 +482,11 @@ int cmd_compare_latest(Args& a, bool as_json) {
     auto rb = pick_runs(all, sel, q[1]);
     for (std::size_t i = 0; i < 2; ++i)
         if ((i == 0 ? ra : rb).empty())
-            throw std::runtime_error("no '" + sel.profile + "' results matching '" + q[i] +
-                                     "' on this machine (see tenbin history)");
+            throw std::runtime_error("no '" + sel.profile + "' results on " + sel.power + " power matching '" + q[i] +
+                                     "' on this machine (see tenbin history; --power battery for battery runs)");
     if (!as_json)
         std::cout << "A = median of " << ra.size() << " run(s), B = median of " << rb.size() << " run(s), profile "
-                  << sel.profile << "\n";
+                  << sel.profile << ", power " << sel.power << "\n";
     CompareOptions opt;
     opt.as_json = as_json;
     std::cout << compare_results(merge_runs(ra), merge_runs(rb), opt);
@@ -498,7 +502,8 @@ int cmd_recommend(Args& a) {
     resolve_selection(all, platform::hardware_info().find("fingerprint")->as_string(), sel);
     auto groups = group_by_os(all, sel);
     if (groups.size() < 2) {
-        std::cout << "need results from at least two OSes on the same machine and profile";
+        std::cout << "need results from at least two OSes on the same machine, profile and power source ("
+                  << sel.power << ")";
         if (!sel.profile.empty()) std::cout << " ('" << sel.profile << "')";
         std::cout << "; found " << groups.size() << ". See tenbin history.\n";
         return 0;
@@ -512,8 +517,8 @@ int cmd_recommend(Args& a) {
         const auto* m = runs.front()->at_path("system.sensors.power.method");
         methods.push_back(m && m->is_string() ? m->as_string() : "none");
     }
-    std::cout << "machine: " << machine << "   profile: " << sel.profile << "   newest " << sel.runs
-              << " run(s) per OS\n";
+    std::cout << "machine: " << machine << "   profile: " << sel.profile << "   power: " << sel.power << "   newest "
+              << sel.runs << " run(s) per OS\n";
     bool partial = false;
     for (const auto& p : presets()) {
         if (!only.empty() && only != p.id) continue;
