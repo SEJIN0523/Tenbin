@@ -87,7 +87,11 @@ Page {
             Layout.fillWidth: true
             kind: "small"
             font.pixelSize: 13
-            text: root.has && root.h.smbios && root.h.smbios.note ? root.h.smbios.note + "  (Linux에서는 메모리 모듈 정보를 root만 읽을 수 있어요: 터미널에서 sudo tenbin hwinfo)" : ""
+            text: root.has && root.h.smbios && root.h.smbios.note
+                  ? (root.h.smbios.note.indexOf("root") >= 0
+                     ? "Linux에서는 메모리 모듈 정보를 root만 읽을 수 있어요. 터미널에서 sudo ./tenbin hwinfo 로 볼 수 있어요."
+                     : "이 PC는 메모리 모듈 정보(SMBIOS)를 제공하지 않아요.")
+                  : ""
         }
     }
 

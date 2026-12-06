@@ -205,6 +205,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
+          QT_QPA_FONTDIR: C:\Windows\Fonts
         run: |
           # windeployqt ships only the Windows display plugin; borrow "offscreen" for this run.
           New-Item -ItemType Directory -Force dist\platforms | Out-Null

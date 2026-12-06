@@ -16,6 +16,8 @@ Page {
         groups = Backend.osGroups(pt.power)
         ia = 0
         ib = groups.length > 1 ? 1 : 0
+        comboA.currentIndex = ia
+        comboB.currentIndex = ib
         refresh()
     }
     function refresh() {
@@ -46,25 +48,40 @@ Page {
         visible: root.groups.length >= 2
         Layout.fillWidth: true
         spacing: Theme.gap
-        Repeater {
-            model: [ { side: "A · 기준", color: Theme.osA, idx: "a" }, { side: "B · 비교 대상", color: Theme.osB, idx: "b" } ]
-            delegate: Card {
-                required property var modelData
+        Card {
+            Layout.fillWidth: true
+            RowLayout {
                 Layout.fillWidth: true
-                RowLayout {
+                spacing: 14
+                Rectangle { width: 14; height: 44; radius: 4; color: Theme.osA }
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 14
-                    Rectangle { width: 14; height: 44; radius: 4; color: modelData.color }
-                    ColumnLayout {
+                    spacing: 4
+                    Label2 { text: "A · 기준"; kind: "small"; font.bold: true }
+                    ComboBox {
+                        id: comboA
                         Layout.fillWidth: true
-                        spacing: 4
-                        Label2 { text: modelData.side; kind: "small"; font.bold: true }
-                        ComboBox {
-                            Layout.fillWidth: true
-                            model: root.groups.map(function (g) { return g.name + "  (" + g.runs + "회)" })
-                            currentIndex: modelData.idx === "a" ? root.ia : root.ib
-                            onActivated: function (i) { if (modelData.idx === "a") root.ia = i; else root.ib = i; root.refresh() }
-                        }
+                        model: root.groups.map(function (g) { return g.name + "  (" + g.runs + "회)" })
+                        onActivated: function (i) { root.ia = i; root.refresh() }
+                    }
+                }
+            }
+        }
+        Card {
+            Layout.fillWidth: true
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                Rectangle { width: 14; height: 44; radius: 4; color: Theme.osB }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label2 { text: "B · 비교 대상"; kind: "small"; font.bold: true }
+                    ComboBox {
+                        id: comboB
+                        Layout.fillWidth: true
+                        model: root.groups.map(function (g) { return g.name + "  (" + g.runs + "회)" })
+                        onActivated: function (i) { root.ib = i; root.refresh() }
                     }
                 }
             }
@@ -82,7 +99,7 @@ Page {
         }
         Repeater {
             model: root.has ? root.cmp.warnings : []
-            delegate: Chip { required property var modelData; tone: "warn"; text: modelData }
+            delegate: Chip { required property var modelData; tone: "warn"; text: Theme.warnKo(modelData) }
         }
     }
 

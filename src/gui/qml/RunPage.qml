@@ -203,8 +203,8 @@ Page {
                     subText: Theme.profileName(root.profile)
                 }
                 Label2 { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: Theme.catName(Backend.detail); kind: "small"; color: Theme.resp; font.bold: true; visible: ["performance", "efficiency", "responsiveness", "stress"].indexOf(Backend.detail) >= 0 }
-                Label2 { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: Backend.phase; kind: "h2" }
-                Label2 { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: ["performance", "efficiency", "responsiveness", "stress"].indexOf(Backend.detail) >= 0 ? "" : Backend.detail; kind: "small"; font.pixelSize: 13 }
+                Label2 { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: Backend.phase.indexOf(".") > 0 ? Theme.testName(Backend.phase) : Backend.phase; kind: "h2" }
+                Label2 { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: ["performance", "efficiency", "responsiveness", "stress"].indexOf(Backend.detail) >= 0 ? "" : Theme.logKo(Backend.detail); kind: "small"; font.pixelSize: 13 }
             }
             GridLayout {
                 Layout.fillWidth: true

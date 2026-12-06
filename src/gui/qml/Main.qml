@@ -31,6 +31,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.preferredWidth: 220
             color: Theme.side
+            clip: true
 
             ColumnLayout {
                 anchors.fill: parent
@@ -71,6 +72,7 @@ ApplicationWindow {
                             spacing: 12
                             NavIcon { kind: modelData.key; color: win.page === modelData.key ? "#FFFFFF" : Theme.sideText }
                             Text {
+                                elide: Text.ElideRight
                                 text: modelData.name
                                 color: win.page === modelData.key ? "#FFFFFF" : Theme.sideText
                                 font.pixelSize: 15
@@ -90,6 +92,8 @@ ApplicationWindow {
                 Item { Layout.fillHeight: true }
                 Text {
                     Layout.leftMargin: 10
+                    Layout.preferredWidth: 170
+                    wrapMode: Text.Wrap
                     text: "v" + Backend.version + "\nscoring v1 · 결과 " + Backend.history.length + "개"
                     color: Theme.faint
                     font.pixelSize: 12

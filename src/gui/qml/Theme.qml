@@ -84,5 +84,34 @@ QtObject {
         return v.toFixed(3)
     }
     function score(v) { return (v === undefined || v === null || v < 0) ? "-" : Math.round(v).toLocaleString(Qt.locale("en_US"), "f", 0) }
+    // Engine messages are English; show the common ones in Korean.
+    function warnKo(w) {
+        var m
+        if ((m = /^unsteady results: (.*)\. Plug in AC/.exec(w)))
+            return "측정값이 흔들렸어요: " + m[1].replace(/([a-z]+\.[a-z_.0-9]+)/g, function (id) { return testName(id) })
+                   + ". 충전기를 연결하고 다른 프로그램을 닫은 뒤 다시 재고, 3회 중간값으로 비교하세요."
+        if (w.indexOf("running on battery") === 0) return "배터리로 측정했어요. OS의 배터리 정책 때문에 성능이 낮게 나올 수 있어요."
+        if ((m = /^background CPU use was ([0-9.]+) %/.exec(w)))
+            return "시작 전 배경 CPU 사용률이 " + m[1] + " %였어요. 다른 프로그램을 닫고 업데이트·색인이 끝난 뒤 다시 재세요."
+        if ((m = /^the computer slept for about ([0-9]+) s/.exec(w)))
+            return "측정 중 약 " + m[1] + "초 동안 절전에 들어갔어요. 이 결과는 쓰지 말고 다시 재세요."
+        if ((m = /^run was stopped after ([0-9]+) of ([0-9]+) tests/.exec(w)))
+            return "측정을 " + m[2] + "개 중 " + m[1] + "개에서 멈췄어요."
+        if (w.indexOf("one run came from the GUI") === 0) return "한쪽은 앱, 한쪽은 명령줄에서 쟀어요. 앱이 약간의 부하를 줘요."
+        if (w.indexOf("both hardware and OS changed") === 0) return "하드웨어와 OS가 둘 다 달라 차이의 원인을 가를 수 없어요."
+        if (w.indexOf("different profiles") === 0) return "측정 프로필이 달라요: " + w.substring(19)
+        if (w.indexOf("built with different compilers") === 0) return "다른 컴파일러로 빌드한 Tenbin이에요. CPU 처리량은 컴파일러 영향도 받아요."
+        if (w.indexOf("different Tenbin versions") === 0) return "Tenbin 버전이 달라요" + w.substring(25)
+        return w
+    }
+    function logKo(line) {
+        var m
+        if ((m = /^measuring idle for ([0-9]+) s/.exec(line))) return "유휴 상태 측정 중 (" + m[1] + "초) — 만지지 마세요"
+        if ((m = /^sustained all-core load for ([0-9]+) s/.exec(line))) return "전체 코어 지속 부하 " + m[1] + "초"
+        if ((m = /^stress: mixed all-core load for ([0-9]+) s/.exec(line))) return "혼합 고부하 " + m[1] + "초 (계산 결과 검증 중)"
+        if ((m = /^([0-9]+) min, ([0-9]+) errors/.exec(line))) return m[1] + "분 경과 · 계산 오류 " + m[2] + "개"
+        if (line.indexOf("keeping the computer awake") === 0) return "측정하는 동안 절전과 화면 꺼짐을 막고 있어요"
+        return line
+    }
     function date(iso) { return iso ? iso.replace("T", " ").substring(0, 16) : "-" }
 }

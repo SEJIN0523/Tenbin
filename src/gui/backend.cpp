@@ -191,7 +191,7 @@ void Backend::startRun(const QString& profile, const QString& label, const QStri
     live_timer_.start();
 
     opt.on_test_start = [this](int idx, int total, const TestDef& t) {
-        const QString title = QString::fromStdString(t.title);
+        const QString title = QString::fromStdString(t.id);
         const QString cat = to_string(t.category);
         QMetaObject::invokeMethod(this, [this, idx, total, title, cat] {
             progress_index_ = idx;

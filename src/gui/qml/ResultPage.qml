@@ -37,7 +37,7 @@ Page {
         Layout.fillWidth: true
         spacing: 8
         Chip { text: root.has ? r.system.hardware.cpu.model + " · " + r.system.hardware.cpu.logical_cores + "스레드" : "" }
-        Chip { text: root.has ? (r.system.os.desktop || "-") + (r.system.os.session_type ? " · " + r.system.os.session_type : "") : "" }
+        Chip { visible: root.has && !!r.system.os.desktop; text: root.has ? (r.system.os.desktop || "") + (r.system.os.session_type ? " · " + r.system.os.session_type : "") : "" }
         Chip { text: root.has ? "전원 모드 " + Theme.modeName(r.system.power.mode.name) + " · " + Theme.powerName(r.system.power.source) : "" }
         Chip { text: root.has ? "전력 센서 " + (r.system.sensors.power.available ? r.system.sensors.power.method : "없음") : "" }
         Chip {
@@ -55,7 +55,7 @@ Page {
             radius: 10
             color: Theme.warnBg
             border.color: "#F5D3A8"
-            Text { id: wt; x: 14; y: 10; width: parent.width - 28; wrapMode: Text.Wrap; color: Theme.warn; font.pixelSize: 13; text: modelData }
+            Text { id: wt; x: 14; y: 10; width: parent.width - 28; wrapMode: Text.Wrap; color: Theme.warn; font.pixelSize: 13; text: Theme.warnKo(modelData) }
         }
     }
 
@@ -122,6 +122,7 @@ Page {
                 ]
                 delegate: ColumnLayout {
                     required property var modelData
+                    Layout.fillWidth: true
                     spacing: 2
                     Label2 { text: modelData.v; kind: "num" }
                     Label2 { text: modelData.n; kind: "small" }
@@ -215,8 +216,9 @@ Page {
                         ]
                         delegate: ColumnLayout {
                             required property var modelData
+                            Layout.fillWidth: true
                             spacing: 0
-                            Label2 { text: modelData.v; kind: "num" }
+                            Label2 { text: modelData.v; kind: "num"; Layout.fillWidth: true }
                             Label2 { text: modelData.n; kind: "small" }
                         }
                     }
