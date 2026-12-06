@@ -8,6 +8,8 @@
 #include <sys/statfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <signal.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -692,6 +694,38 @@ bool flush_to_disk(std::FILE* f) {
 }
 
 void prepare_console() {}
+
+KeepAwake::KeepAwake() {
+    // Blocks sleep and idle actions (dimming, locking, screen off where the
+    // desktop honours logind idle inhibitors) until this object is destroyed.
+    std::vector<std::string> args = {"systemd-inhibit", "--what=sleep:idle", "--who=Tenbin",
+                                     "--why=benchmark running", "--mode=block", "sleep", "infinity"};
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    pid_t pid = 0;
+    if (posix_spawnp(&pid, "systemd-inhibit", &fa, nullptr, argv.data(), environ) == 0) {
+        // If it exits at once (no logind), there is nothing to hold.
+        usleep(100000);
+        int status = 0;
+        if (waitpid(pid, &status, WNOHANG) == 0) {
+            handle_ = pid;
+            active_ = true;
+        }
+    }
+    posix_spawn_file_actions_destroy(&fa);
+}
+
+KeepAwake::~KeepAwake() {
+    if (!active_) return;
+    kill(static_cast<pid_t>(handle_), SIGTERM);
+    int status = 0;
+    waitpid(static_cast<pid_t>(handle_), &status, 0);
+}
 
 std::string home_dir() {
     if (const char* h = getenv_or_null("HOME")) return h;

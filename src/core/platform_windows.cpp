@@ -529,6 +529,15 @@ json::Value storage_list() {
     return out;
 }
 
+KeepAwake::KeepAwake() {
+    // No sleep and no display power-off while the run lasts.
+    active_ = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) != 0;
+}
+
+KeepAwake::~KeepAwake() {
+    if (active_) SetThreadExecutionState(ES_CONTINUOUS);
+}
+
 std::string home_dir() {
     wchar_t buf[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"USERPROFILE", buf, MAX_PATH);

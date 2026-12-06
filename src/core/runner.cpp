@@ -139,6 +139,9 @@ json::Value system_snapshot(const std::string& power_sensor_pref) {
 json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
     using Clock = std::chrono::steady_clock;
     const auto t_start = Clock::now();
+    const auto wall_start = std::chrono::system_clock::now();
+    platform::KeepAwake awake;
+    if (awake.active()) log("keeping the computer awake and the screen on until the run ends");
 
     json::Value doc = json::Value::object();
     doc["$schema"] = "https://raw.githubusercontent.com/SEJIN0523/Tenbin/main/schema/tenbin-result-v1.schema.json";
@@ -275,6 +278,15 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
         if (ctx.profile.cooldown_s > 0 && idx < static_cast<int>(selected.size()))
             std::this_thread::sleep_for(std::chrono::duration<double>(ctx.profile.cooldown_s));
     }
+
+    // The monotonic clock stops while the computer sleeps; the wall clock does not.
+    const double wall_s = std::chrono::duration<double>(std::chrono::system_clock::now() - wall_start).count();
+    const double mono_s = std::chrono::duration<double>(Clock::now() - t_start).count();
+    cond["keep_awake"] = awake.active();
+    cond["slept_s"] = wall_s - mono_s > 30 ? json::Value(std::round(wall_s - mono_s)) : json::Value(0);
+    if (wall_s - mono_s > 30)
+        warnings.push_back("the computer slept for about " + format_value(std::round(wall_s - mono_s)) +
+                           " s during the run: results are not valid, run again");
 
     // Noisy throughput tests make OS comparisons unreliable: say which ones.
     std::string noisy;

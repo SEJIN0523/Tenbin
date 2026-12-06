@@ -102,6 +102,22 @@ int run_capture(const std::string& program, const std::vector<std::string>& args
 void* os_alloc(std::size_t bytes);
 void os_free(void* p, std::size_t bytes);
 
+// Keeps the computer awake with the screen on while a run is in progress, so
+// every run happens in the same state (no sleep, no screen-off power drop).
+// Windows: SetThreadExecutionState. Linux: a systemd-inhibit child process.
+class KeepAwake {
+public:
+    KeepAwake();
+    ~KeepAwake();
+    KeepAwake(const KeepAwake&) = delete;
+    KeepAwake& operator=(const KeepAwake&) = delete;
+    bool active() const { return active_; }
+
+private:
+    bool active_ = false;
+    long long handle_ = 0;
+};
+
 // ------------------------------------------------------------ helpers
 std::string fnv1a_hex(const std::string& s);
 std::string trim(std::string s);
