@@ -94,19 +94,21 @@ json::Value os_info() {
     json::Value o = json::Value::object();
     o["family"] = "windows";
 
-    RTL_OSVERSIONINFOW vi{};
+    RTL_OSVERSIONINFOEXW vi{};
     vi.dwOSVersionInfoSize = sizeof vi;
     using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
     if (auto fn = reinterpret_cast<RtlGetVersionFn>(
             reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"))))
-        fn(&vi);
+        fn(reinterpret_cast<PRTL_OSVERSIONINFOW>(&vi));
     const DWORD build = vi.dwBuildNumber;
     const auto ubr = reg_dword(HKEY_LOCAL_MACHINE, kCurrentVersion, L"UBR");
     const auto display = reg_string(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DisplayVersion");
     const auto edition = reg_string(HKEY_LOCAL_MACHINE, kCurrentVersion, L"EditionID");
 
     // ProductName still says "Windows 10" on Windows 11, so use the build number.
-    const std::string name = build >= 22000 ? "Windows 11" : "Windows 10";
+    std::string name = build >= 22000 ? "Windows 11" : "Windows 10";
+    if (vi.wProductType != VER_NT_WORKSTATION)
+        name = reg_string(HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductName").value_or("Windows Server");
     o["name"] = name;
     o["pretty_name"] = name + (edition ? " " + *edition : "") + (display ? " " + *display : "");
     o["id"] = "windows";
