@@ -38,7 +38,7 @@
         "threads": { "type": "integer", "minimum": 1 },
         "work_dir": { "type": "string" },
         "command_line": { "type": "string" },
-        "frontend": { "enum": ["cli", "gui"] },
+        "frontend": { "enum": ["cli", "gui", "gui-quiet", "gui-live"] },
         "cancelled": { "type": "boolean" }
       }
     },

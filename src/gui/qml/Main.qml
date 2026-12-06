@@ -106,7 +106,11 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             currentIndex: ["run", "result", "compare", "recommend", "history", "hardware"].indexOf(win.page)
-            RunPage { onOpenResult: win.page = "result" }
+            RunPage {
+                onOpenResult: win.page = "result"
+                onMinimizeRequested: win.showMinimized()
+                onRestoreRequested: if (win.visibility === Window.Minimized) { win.showNormal(); win.raise(); win.requestActivate() }
+            }
             ResultPage { onGoRun: win.page = "run" }
             ComparePage { active: win.page === "compare" }
             RecommendPage { active: win.page === "recommend" }

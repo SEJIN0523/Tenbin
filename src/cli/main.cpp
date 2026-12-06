@@ -112,7 +112,7 @@ int cmd_run(Args& a) {
     RunOptions opt;
     opt.profile = *profile_by_name("standard");
     std::string out;
-    bool quiet = false;
+    bool quiet = false, progress = false;
     std::string cmdline = "tenbin run";
     for (std::size_t k = a.i; k < a.v.size(); ++k) cmdline += " " + a.v[k];
     opt.command_line = cmdline;
@@ -159,15 +159,35 @@ int cmd_run(Args& a) {
             opt.cooldown_s = std::stod(a.value(f));
         } else if (f == "--quiet") {
             quiet = true;
+        } else if (f == "--stop-file") {        // used by tenbin-gui
+            opt.stop_file = a.value(f);
+        } else if (f == "--frontend") {         // used by tenbin-gui
+            opt.frontend = a.value(f);
+            if (opt.frontend != "gui-quiet" && opt.frontend != "gui-live") throw std::runtime_error("bad --frontend");
+        } else if (f == "--progress") {         // machine-readable progress on stdout, for tenbin-gui
+            progress = true;
         } else {
             throw std::runtime_error("unknown option " + f);
         }
     }
     if (select_tests(opt).empty()) throw std::runtime_error("no tests match the selection (see tenbin list)");
 
-    Logger log = [quiet](const std::string& s) {
+    Logger log = [quiet, progress](const std::string& s) {
+        if (progress) std::cout << "@log " << s << std::endl;
         if (!quiet) std::cerr << s << std::endl;
     };
+    if (progress) {
+        opt.on_test_start = [](int i, int n, const TestDef& t) {
+            std::cout << "@start " << i << " " << n << " " << t.id << std::endl;
+        };
+        opt.on_test_done = [](int i, int n, const json::Value& e) {
+            const auto* v = e.find("value");
+            std::cout << "@done " << i << " " << n << " " << e.find("id")->as_string() << " "
+                      << e.find("status")->as_string() << " "
+                      << (v && v->is_number() ? format_value(v->as_number()) : std::string("-")) << " "
+                      << e.find("unit")->as_string() << std::endl;
+        };
+    }
     log("Tenbin " TENBIN_VERSION " - profile " + opt.profile.name);
     json::Value doc = run_benchmark(opt, log);
 
@@ -216,7 +236,8 @@ int cmd_run(Args& a) {
             for (const auto& x : w->as_array()) std::cerr << "warning: " << x.as_string() << "\n";
         std::cerr << "\n";
     }
-    std::cout << out << std::endl;
+    if (progress) std::cout << "@saved " << out << std::endl;
+    else std::cout << out << std::endl;
     return 0;
 }
 

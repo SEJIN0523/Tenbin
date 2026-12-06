@@ -32,6 +32,7 @@ struct RunOptions {
     std::string frontend = "cli";
     std::string noop_exe;                    // program for resp.process_spawn (GUI: the CLI next to it)            // "cli" or "gui" (the GUI draws while measuring)
     const std::atomic<bool>* cancel = nullptr;   // set to stop after the current test
+    std::string stop_file;                   // stop after the current test once this file exists
     std::function<void(int index, int total, const TestDef& test)> on_test_start;
     std::function<void(int index, int total, const json::Value& entry)> on_test_done;
 };

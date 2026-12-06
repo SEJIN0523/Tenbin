@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 
 #include <algorithm>
@@ -102,6 +103,10 @@ Backend::Backend(QObject* parent) : QObject(parent) {
 
 Backend::~Backend() {
     cancel_ = true;
+    if (proc_) {
+        proc_->kill();
+        proc_->waitForFinished(3000);
+    }
     for (QThread* t : {worker_, sync_worker_})
         if (t) {
             t->wait();
@@ -149,8 +154,126 @@ void Backend::setStep(int index, const QVariantMap& fields) {
     emit stepsChanged();
 }
 
-void Backend::startRun(const QString& profile, const QString& label, const QString& tag, double minutes) {
+bool Backend::separateProcess() const { return !sibling_cli().empty(); }
+
+// Normal path: the measurement runs in the command-line tool, a separate
+// process, exactly as "tenbin run" does. The app only reads one progress line
+// per test and, unless live graphs were asked for, draws nothing else.
+void Backend::startRun(const QString& profile, const QString& label, const QString& tag, double minutes, bool live) {
     if (running_) return;
+    const std::string cli = sibling_cli();
+    if (cli.empty()) {
+        live_enabled_ = true;
+        startInProcess(profile, label, tag, minutes);
+        return;
+    }
+    auto prof = profile_by_name(profile.toStdString());
+    if (!prof) return;
+    RunOptions opt;
+    opt.profile = *prof;
+    steps_.clear();
+    for (const TestDef* t : select_tests(opt)) {
+        QVariantMap m;
+        m["id"] = QString::fromStdString(t->id);
+        m["title"] = QString::fromStdString(t->title);
+        m["category"] = to_string(t->category);
+        m["status"] = "todo";
+        m["value"] = "";
+        steps_.append(m);
+    }
+    progress_index_ = 0;
+    progress_total_ = static_cast<int>(steps_.size());
+    phase_ = QStringLiteral("시작 전 안정화 (배경 활동 측정)");
+    detail_.clear();
+    saved_path_.clear();
+    live_enabled_ = live;
+    live_.clear();
+    cpu_trace_.clear();
+    temp_trace_.clear();
+    last_cpu_.reset();
+    last_energy_.reset();
+
+    stop_file_ = QDir::temp().filePath(QString("tenbin-stop-%1.flag").arg(QCoreApplication::applicationPid()));
+    QFile::remove(stop_file_);
+    QStringList args = {"run", "--profile", profile, "--progress", "--quiet", "--frontend",
+                        live ? "gui-live" : "gui-quiet", "--stop-file", stop_file_};
+    if (!label.trimmed().isEmpty()) args << "--label" << label.trimmed();
+    if (!tag.isEmpty()) args << "--tag" << tag;
+    if (profile == "stress" && minutes > 0) args << "--minutes" << QString::number(minutes);
+
+    proc_ = new QProcess(this);
+    proc_->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(proc_, &QProcess::readyReadStandardOutput, this, [this] {
+        while (proc_ && proc_->canReadLine()) onProcessLine(QString::fromUtf8(proc_->readLine()).trimmed());
+    });
+    connect(proc_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus st) {
+        while (proc_->canReadLine()) onProcessLine(QString::fromUtf8(proc_->readLine()).trimmed());
+        const QString err = QString::fromUtf8(proc_->readAllStandardError()).trimmed();
+        const bool cancelled = QFile::exists(stop_file_);
+        QFile::remove(stop_file_);
+        proc_->deleteLater();
+        proc_ = nullptr;
+        const bool saved = st == QProcess::NormalExit && code == 0 && !saved_path_.isEmpty();
+        finishRun(saved, cancelled, saved_path_, err.isEmpty() ? QStringLiteral("측정 프로그램이 비정상 종료했어요.") : err);
+    });
+
+    running_ = true;
+    emit stepsChanged();
+    emit progressChanged();
+    emit runningChanged();
+    if (live_enabled_) {
+        sensor_ = platform::open_power_sensor("auto").sensor;
+        live_timer_.start();
+    }
+    proc_->start(QString::fromStdString(cli), args);
+}
+
+void Backend::onProcessLine(const QString& line) {
+    if (line.startsWith("@start ")) {
+        const QStringList p = line.split(' ');
+        if (p.size() >= 4) {
+            progress_index_ = p[1].toInt();
+            progress_total_ = p[2].toInt();
+            phase_ = p[3];
+            const TestDef* def = find_test(p[3].toStdString());
+            detail_ = def ? to_string(def->category) : QString();
+            setStep(progress_index_ - 1, {{"status", "now"}});
+            emit progressChanged();
+        }
+    } else if (line.startsWith("@done ")) {
+        const QStringList p = line.split(' ');
+        if (p.size() >= 7) {
+            const QString status = p[4];
+            QString value = status == "ok" ? p[5] + " " + p.mid(6).join(' ')
+                                           : (status == "skipped" ? QStringLiteral("건너뜀") : QStringLiteral("실패"));
+            setStep(p[1].toInt() - 1, {{"status", status == "ok" ? QString("done") : status}, {"value", value}});
+        }
+    } else if (line.startsWith("@log ")) {
+        const QString text = line.mid(5).trimmed();
+        if (!text.startsWith("[") && !text.startsWith("Tenbin") && !text.contains(" (median") &&
+            !text.contains(" (mean") && !text.contains(" (p9") && !text.contains(" (derived")) {
+            detail_ = text;
+            emit progressChanged();
+        }
+    } else if (line.startsWith("@saved ")) {
+        saved_path_ = line.mid(7).trimmed();
+    }
+}
+
+void Backend::finishRun(bool saved, bool cancelled, const QString& path, const QString& error) {
+    live_timer_.stop();
+    sensor_.reset();
+    running_ = false;
+    phase_.clear();
+    emit runningChanged();
+    emit progressChanged();
+    refreshHistory();
+    if (saved) openResult(path);
+    emit runFinished(saved && !cancelled,
+                     saved ? (cancelled ? QStringLiteral("중단했어요. 여기까지의 결과는 저장했어요.") : path) : error);
+}
+
+void Backend::startInProcess(const QString& profile, const QString& label, const QString& tag, double minutes) {
     auto prof = profile_by_name(profile.toStdString());
     if (!prof) return;
 
@@ -159,7 +282,7 @@ void Backend::startRun(const QString& profile, const QString& label, const QStri
     opt.label = label.trimmed().toStdString();
     if (!tag.isEmpty()) opt.tags.push_back(tag.toStdString());
     opt.minutes = minutes;
-    opt.frontend = "gui";
+    opt.frontend = "gui";   // fallback: measured inside the app
     opt.noop_exe = sibling_cli();
     opt.cancel = &cancel_;
     opt.command_line = "tenbin-gui run --profile " + opt.profile.name;
@@ -188,7 +311,7 @@ void Backend::startRun(const QString& profile, const QString& label, const QStri
     emit stepsChanged();
     emit progressChanged();
     emit runningChanged();
-    live_timer_.start();
+    live_timer_.start();   // in-process runs are marked "gui" anyway
 
     opt.on_test_start = [this](int idx, int total, const TestDef& t) {
         const QString title = QString::fromStdString(t.id);
@@ -232,18 +355,10 @@ void Backend::startRun(const QString& profile, const QString& label, const QStri
         const QString qpath = QString::fromStdString(path);
         const QString qerr = QString::fromStdString(err);
         QMetaObject::invokeMethod(this, [this, saved, cancelled, qpath, qerr] {
-            live_timer_.stop();
-            running_ = false;
-            phase_.clear();
-            emit runningChanged();
-            emit progressChanged();
-            refreshHistory();
-            if (saved) openResult(qpath);
-            emit runFinished(saved && !cancelled,
-                             saved ? (cancelled ? QStringLiteral("중단했어요. 여기까지의 결과는 저장했어요.") : qpath) : qerr);
             worker_->wait();
             worker_->deleteLater();
             worker_ = nullptr;
+            finishRun(saved, cancelled, qpath, qerr);
         }, Qt::QueuedConnection);
     });
     worker_->start();
@@ -251,6 +366,10 @@ void Backend::startRun(const QString& profile, const QString& label, const QStri
 
 void Backend::cancelRun() {
     cancel_ = true;
+    if (!stop_file_.isEmpty()) {
+        QFile f(stop_file_);
+        f.open(QIODevice::WriteOnly);   // the CLI stops after the current test
+    }
     detail_ = QStringLiteral("지금 테스트가 끝나면 멈춰요...");
     emit progressChanged();
 }

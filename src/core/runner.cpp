@@ -214,7 +214,9 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
     int idx = 0;
     const int total = static_cast<int>(selected.size());
     for (const TestDef* def : selected) {
-        if (opt.cancel && opt.cancel->load()) {
+        std::error_code stop_ec;
+        const bool stop_requested = !opt.stop_file.empty() && std::filesystem::exists(opt.stop_file, stop_ec);
+        if ((opt.cancel && opt.cancel->load()) || stop_requested) {
             doc["run"]["cancelled"] = true;
             warnings.push_back("run was stopped after " + std::to_string(idx) + " of " + std::to_string(total) +
                                " tests");

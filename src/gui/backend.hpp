@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QObject>
+#include <QProcess>
 #include <QString>
 #include <QThread>
 #include <QTimer>
@@ -28,6 +29,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString detail READ detail NOTIFY progressChanged)
     Q_PROPERTY(QVariantList steps READ steps NOTIFY stepsChanged)
     Q_PROPERTY(QVariantMap live READ live NOTIFY liveChanged)
+    Q_PROPERTY(bool liveEnabled READ liveEnabled NOTIFY runningChanged)
+    Q_PROPERTY(bool separateProcess READ separateProcess CONSTANT)
     Q_PROPERTY(QVariantMap result READ result NOTIFY resultChanged)
     Q_PROPERTY(QString resultPath READ resultPath NOTIFY resultChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
@@ -51,6 +54,8 @@ public:
     QString detail() const { return detail_; }
     QVariantList steps() const { return steps_; }
     QVariantMap live() const { return live_; }
+    bool liveEnabled() const { return live_enabled_; }
+    bool separateProcess() const;
     QVariantMap result() const { return result_; }
     QString resultPath() const { return result_path_; }
     QVariantList history() const { return history_; }
@@ -59,8 +64,10 @@ public:
     bool syncing() const { return syncing_; }
     QString syncLog() const { return sync_log_; }
 
-    // profile: smoke/quick/standard/full/stress; tag: ac/battery/"" ; minutes: stress length
-    Q_INVOKABLE void startRun(const QString& profile, const QString& label, const QString& tag, double minutes);
+    // profile: smoke/quick/standard/full/stress; tag: ac/battery/""; minutes: stress length;
+    // live: draw live sensor graphs while measuring (adds a little load; recorded in the result)
+    Q_INVOKABLE void startRun(const QString& profile, const QString& label, const QString& tag, double minutes,
+                              bool live = false);
     Q_INVOKABLE void cancelRun();
     Q_INVOKABLE void refreshHistory();
     Q_INVOKABLE void openResult(const QString& path);
@@ -87,12 +94,17 @@ signals:
 
 private:
     void setStep(int index, const QVariantMap& fields);
+    void startInProcess(const QString& profile, const QString& label, const QString& tag, double minutes);
+    void onProcessLine(const QString& line);
+    void finishRun(bool saved, bool cancelled, const QString& path, const QString& error);
     void sampleLive();
 
     QVariantMap system_, hardware_, live_, result_;
     QVariantList steps_, history_;
     QString phase_, detail_, result_path_, sync_log_;
-    bool running_ = false, syncing_ = false;
+    bool running_ = false, syncing_ = false, live_enabled_ = false;
+    QProcess* proc_ = nullptr;
+    QString stop_file_, saved_path_;
     int progress_index_ = 0, progress_total_ = 0;
     std::atomic<bool> cancel_{false};
     QThread* worker_ = nullptr;

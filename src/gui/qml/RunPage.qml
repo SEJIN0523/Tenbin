@@ -7,6 +7,8 @@ import Tenbin.Backend
 Page {
     id: root
     signal openResult()
+    signal minimizeRequested()
+    signal restoreRequested()
     property string profile: "standard"
     property string tag: Backend.powerSource() === "battery" ? "battery" : "ac"
     property string message: ""
@@ -32,6 +34,7 @@ Page {
     Connections {
         target: Backend
         function onRunFinished(ok, msg) {
+            root.restoreRequested()
             root.messageOk = ok
             root.message = ok ? "측정을 마쳤어요. 결과가 저장됐어요." : msg
             if (ok) root.openResult()
@@ -136,6 +139,29 @@ Page {
             }
         }
 
+        Card {
+            Layout.fillWidth: true
+            Label2 { text: "측정하는 동안 이 창은"; kind: "h2" }
+            CheckBox {
+                id: liveBox
+                text: "실시간 센서 그래프 보기 (화면을 계속 그려서 측정에 약간 영향, 결과에 기록돼요)"
+                checked: false
+            }
+            CheckBox {
+                id: minBox
+                text: "측정이 시작되면 창 최소화 (끝나면 다시 열려요)"
+                checked: false
+            }
+            Label2 {
+                Layout.fillWidth: true
+                kind: "small"
+                font.pixelSize: 13
+                text: Backend.separateProcess
+                      ? "측정은 명령줄 tenbin과 똑같이 별도 프로그램이 해요. 기본은 '조용한 측정'이라 이 창은 테스트가 하나 끝날 때만 한 번 바뀌어요."
+                      : "명령줄 tenbin 파일을 찾지 못해 앱 안에서 측정해요. tenbin-gui와 같은 폴더에 tenbin을 두면 더 정확해요."
+            }
+        }
+
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: tip.implicitHeight + 28
@@ -149,7 +175,7 @@ Page {
                 color: "#F2F3F5"
                 font.pixelSize: 14
                 lineHeight: 1.35
-                text: "측정 중에는 마우스와 키보드를 만지지 마세요. 다른 프로그램은 닫고, 부팅 후 몇 분 기다린 뒤 시작하는 게 좋아요. 측정하는 동안 절전과 화면 꺼짐은 Tenbin이 막아요.\n이 창도 조금 부하를 줘요. 가장 정밀한 비교는 명령줄(tenbin run)로 하세요."
+                text: "측정 중에는 마우스와 키보드를 만지지 마세요. 다른 프로그램은 닫고, 부팅 후 몇 분 기다린 뒤 시작하는 게 좋아요. 측정하는 동안 절전과 화면 꺼짐은 Tenbin이 막아요."
             }
         }
 
@@ -165,7 +191,8 @@ Page {
                 rightPadding: 32
                 onClicked: {
                     root.message = ""
-                    Backend.startRun(root.profile, labelField.text, root.tag, minutes.value)
+                    Backend.startRun(root.profile, labelField.text, root.tag, minutes.value, liveBox.checked)
+                    if (minBox.checked) root.minimizeRequested()
                 }
             }
         }
@@ -206,7 +233,27 @@ Page {
                 Label2 { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: Backend.phase.indexOf(".") > 0 ? Theme.testName(Backend.phase) : Backend.phase; kind: "h2" }
                 Label2 { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: ["performance", "efficiency", "responsiveness", "stress"].indexOf(Backend.detail) >= 0 ? "" : Theme.logKo(Backend.detail); kind: "small"; font.pixelSize: 13 }
             }
+            Card {
+                visible: !Backend.liveEnabled
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Label2 { text: "조용한 측정 중"; kind: "h2" }
+                Label2 {
+                    Layout.fillWidth: true
+                    color: Theme.ink2
+                    lineHeight: 1.4
+                    text: "측정에 영향을 주지 않으려고 이 창은 그리기를 멈췄어요. 실시간 그래프도 꺼 두었어요.\n테스트가 하나 끝날 때만 진행 상황이 한 번 바뀌어요. 끝나면 결과 화면이 자동으로 열려요."
+                }
+                Label2 {
+                    Layout.fillWidth: true
+                    kind: "small"
+                    font.pixelSize: 13
+                    text: "측정은 명령줄 tenbin과 같은 별도 프로그램이 하고 있어요."
+                    visible: Backend.separateProcess
+                }
+            }
             GridLayout {
+                visible: Backend.liveEnabled
                 Layout.fillWidth: true
                 columns: 2
                 columnSpacing: Theme.gap
