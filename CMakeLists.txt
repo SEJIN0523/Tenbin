@@ -65,7 +65,8 @@ add_library(tenbin_core STATIC
     src/core/benchmarks.cpp
     src/core/scoring.cpp
     src/core/runner.cpp
-    src/core/result_tools.cpp)
+    src/core/result_tools.cpp
+    src/core/library.cpp)
 if(WIN32)
     target_sources(tenbin_core PRIVATE src/core/platform_windows.cpp)
     target_link_libraries(tenbin_core PUBLIC powrprof setupapi advapi32)

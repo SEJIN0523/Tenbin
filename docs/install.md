@@ -90,7 +90,9 @@ OS마다 3번 이상 재서 중간 결과를 쓰면 더 믿을 만합니다. 자
 - 실행한 폴더 안의 **`tenbin-results`** 폴더에 JSON으로 저장됩니다.
   이름 예: `fedora-20261207-142000-standard.json`
 - 직접 이름을 정하려면 `--out 경로.json`
-- 다른 OS에서 잰 결과도 USB나 클라우드로 옮겨서 한 PC에서 `compare`할 수 있습니다.
+- 여러 OS·여러 PC의 결과를 자동으로 모으려면 비공개 GitHub 저장소 동기화를 쓰세요: [sync.md](sync.md)
+  (설정하면 결과 저장 위치가 그 저장소 폴더로 바뀝니다. `tenbin config`로 확인)
+- 동기화 없이도 USB나 공용 폴더에 `--out`으로 저장해 한 PC에서 `compare`할 수 있습니다.
 - 결과 형식 설명: [result-format.md](result-format.md)
 
 ## 6. 업데이트와 삭제

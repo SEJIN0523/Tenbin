@@ -26,6 +26,10 @@ tenbin info     OS / 하드웨어 / 전원 모드 / 센서 요약
 tenbin hwinfo   CPU-Z처럼 하드웨어 상세 (CPU·캐시·명령어, 메모리 모듈, 보드·BIOS, GPU, 저장장치)
 tenbin sensors  전력·온도·클럭 센서 실시간 확인
 tenbin compare  두 결과 비교 — OS끼리 / 하드웨어 변경 / 업데이트 전후 / 전원 모드를 자동으로 구분
+                (--latest windows hiyori: 저장된 결과에서 OS마다 최근 3회 중간값끼리)
+tenbin history  저장된 결과 목록
+tenbin recommend 이 PC에서 잰 OS들을 용도별(일상·작업·배터리·빠릿함)로 순위
+tenbin sync     비공개 GitHub 저장소로 결과 동기화 (자동 보고서)
 tenbin validate 결과 파일 형식 검사
 ```
 
@@ -76,6 +80,16 @@ tenbin compare cooler-old.json cooler-new.json
 `compare`는 두 결과에서 무엇이 바뀌었는지 보고 비교 종류를 스스로 정합니다
 (예: "hardware change, same OS · changed BIOS: 3.10 → 3.16 · changed memory: 2 x 8 GiB DDR5-5600 → 2 x 16 GiB DDR5-6000").
 하드웨어와 OS가 동시에 바뀌었으면 원인을 가를 수 없다고 경고합니다.
+
+### 결과 모으기와 추천 (`sync`, `recommend`)
+
+결과를 비공개 GitHub 저장소(`tenbin-results`)로 동기화하면 여러 OS·여러 PC의 결과가 한곳에 모이고,
+GitHub가 올릴 때마다 보고서(OS별 점수, 용도별 추천, 스트레스 결과)와 SQLite DB를 만들어 줍니다.
+측정 중에는 인터넷을 쓰지 않으며, 저장할 때 경로 속 계정 이름은 `~`로 바뀝니다.
+설정(Git 설치, 저장소 전용 토큰, 연결)은 **[docs/sync.md](docs/sync.md)** 를 보세요.
+
+용도별 추천 가중치 (성능 / 효율 / 반응성): 일상·균형 30/30/40 · 작업·게임 60/10/30 · 배터리 오래 20/65/15 · 빠릿함 우선 20/20/60.
+가중 기하평균으로 순위를 매기고, 3 % 안의 차이는 공동 순위입니다. 같은 하드웨어·같은 프로필의 결과만 비교합니다.
 
 ### 하드웨어 정보 (`tenbin hwinfo`)
 

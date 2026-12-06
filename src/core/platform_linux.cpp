@@ -1,6 +1,7 @@
 // Linux implementation (Fedora Kinoite / Hiyori OS, Debian / Kokage OS, others).
 // Reads /proc and /sys only: no root needed except for RAPL energy on most kernels.
 // SPDX-License-Identifier: MIT
+#include <pwd.h>
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -22,6 +23,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <thread>
 
 #include "platform.hpp"
 
@@ -690,6 +692,62 @@ bool flush_to_disk(std::FILE* f) {
 }
 
 void prepare_console() {}
+
+std::string home_dir() {
+    if (const char* h = getenv_or_null("HOME")) return h;
+    if (passwd* pw = getpwuid(getuid())) return pw->pw_dir;
+    return ".";
+}
+
+std::string config_dir() {
+    if (const char* x = getenv_or_null("XDG_CONFIG_HOME")) return (fs::path(x) / "tenbin").string();
+    return (fs::path(home_dir()) / ".config" / "tenbin").string();
+}
+
+std::string data_dir() {
+    if (const char* x = getenv_or_null("XDG_DATA_HOME")) return (fs::path(x) / "tenbin").string();
+    return (fs::path(home_dir()) / ".local" / "share" / "tenbin").string();
+}
+
+namespace {
+int spawn_path(const std::string& program, const std::vector<std::string>& args, int out_fd) {
+    std::vector<std::string> all{program};
+    all.insert(all.end(), args.begin(), args.end());
+    std::vector<char*> argv;
+    for (auto& a : all) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    if (out_fd >= 0) posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
+    pid_t pid = 0;
+    const int rc = posix_spawnp(&pid, program.c_str(), &fa, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) return -1;
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+}  // namespace
+
+int run_command(const std::string& program, const std::vector<std::string>& args) {
+    return spawn_path(program, args, -1);
+}
+
+int run_capture(const std::string& program, const std::vector<std::string>& args, std::string& out) {
+    int fds[2];
+    if (pipe(fds) != 0) return -1;
+    out.clear();
+    std::thread reader([&] {
+        char buf[4096];
+        ssize_t n;
+        while ((n = read(fds[0], buf, sizeof buf)) > 0) out.append(buf, static_cast<std::size_t>(n));
+    });
+    const int rc = spawn_path(program, args, fds[1]);
+    close(fds[1]);
+    reader.join();
+    close(fds[0]);
+    return rc;
+}
 
 void* os_alloc(std::size_t bytes) {
     void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

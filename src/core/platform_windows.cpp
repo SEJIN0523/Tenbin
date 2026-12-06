@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <thread>
 #include <tuple>
 #include <cwchar>
 #include <vector>
@@ -526,6 +527,88 @@ json::Value storage_list() {
         out.push_back(s);
     }
     return out;
+}
+
+std::string home_dir() {
+    wchar_t buf[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", buf, MAX_PATH);
+    return n && n < MAX_PATH ? narrow(buf) : std::string(".");
+}
+
+namespace {
+std::string env_dir(const wchar_t* var, const char* fallback_sub) {
+    wchar_t buf[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(var, buf, MAX_PATH);
+    std::string base = n && n < MAX_PATH ? narrow(buf) : home_dir() + "\\" + fallback_sub;
+    return base + "\\tenbin";
+}
+
+std::wstring quote_arg(const std::string& a) {
+    // CommandLineToArgvW rules: quote, double backslashes before a quote.
+    std::wstring w = widen(a), out = L"\"";
+    std::size_t bs = 0;
+    for (wchar_t c : w) {
+        if (c == L'\\') {
+            ++bs;
+            continue;
+        }
+        if (c == L'"') out.append(bs * 2 + 1, L'\\');
+        else out.append(bs, L'\\');
+        bs = 0;
+        out += c;
+    }
+    out.append(bs * 2, L'\\');
+    return out + L"\"";
+}
+
+int spawn_path(const std::string& program, const std::vector<std::string>& args, HANDLE out_write) {
+    std::wstring cmd = quote_arg(program);
+    for (const auto& a : args) cmd += L" " + quote_arg(a);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    if (out_write) {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = out_write;
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
+    PROCESS_INFORMATION pi{};
+    // lpApplicationName = null: the program is searched on PATH (git.exe).
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, out_write ? TRUE : FALSE, 0, nullptr, nullptr, &si,
+                        &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+}
+}  // namespace
+
+std::string config_dir() { return env_dir(L"APPDATA", "AppData\\Roaming"); }
+std::string data_dir() { return env_dir(L"LOCALAPPDATA", "AppData\\Local"); }
+
+int run_command(const std::string& program, const std::vector<std::string>& args) {
+    return spawn_path(program, args, nullptr);
+}
+
+int run_capture(const std::string& program, const std::vector<std::string>& args, std::string& out) {
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return -1;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    out.clear();
+    std::thread reader([&] {
+        char buf[4096];
+        DWORD n = 0;
+        while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) out.append(buf, n);
+    });
+    const int rc = spawn_path(program, args, wr);
+    CloseHandle(wr);
+    reader.join();
+    CloseHandle(rd);
+    return rc;
 }
 
 // ================================================================ process / io

@@ -12,12 +12,14 @@
 - `tenbin hwinfo`: CPU-Z식 하드웨어 상세 (CPUID, SMBIOS 메모리 모듈, 보드·BIOS, GPU, 저장장치)
 - `compare` 비교 종류 자동 판별 (OS / 하드웨어 변경 / 업데이트 / 전원 모드 / 혼합)
 
-## Phase 2 — 이력 저장과 보고서
-- SQLite 결과 저장소 (`tenbin db import/list`), 같은 PC의 여러 OS·날짜 결과를 한곳에
-- HTML 보고서 (점수 카드, OS별 막대 그래프, 지속 부하 클럭·온도·전력 그래프), CSV 내보내기
-- 여러 번 측정한 결과 묶기 (중간값, 신뢰 구간)
+## Phase 2 — 이력 저장과 보고서 (진행 중)
+- ✅ 비공개 GitHub 저장소 동기화 `tenbin sync` (git 사용, 측정 중 인터넷 없음, 홈 경로 `~` 마스킹)
+- ✅ 결과 저장소 Actions가 SQLite DB, README 보고서, HTML, CSV를 자동 생성 (`tools/build_report.py`)
+- ✅ `tenbin history`, `tenbin compare --latest A B` (여러 번 측정 결과를 중간값으로 묶기)
+- ✅ `tenbin recommend` — 아래 프리셋으로 용도별 순위
+- HTML 보고서에 지속 부하 클럭·온도·전력 그래프 추가
 - 실제 사용 PC 결과로 기준값 다시 맞추기 (scoring v2)
-- **OS 추천** (`tenbin recommend`): 같은 하드웨어 지문·같은 프로필 결과만 모아 OS별 중간값으로 순위
+- ✅ **OS 추천** (`tenbin recommend`): 같은 하드웨어 지문·같은 프로필 결과만 모아 OS별 중간값으로 순위
   - 용도 프리셋 가중치: 일상·균형(성능 30/효율 30/반응성 40), 작업·게임(60/10/30),
     배터리 오래(20/65/15), 빠릿함 우선(20/20/60), 사용자 지정
   - 가중 기하평균으로 줄 세우기, 차이 3 % 안이면 공동 순위, 측정 횟수·변동으로 신뢰도 표시
@@ -34,6 +36,8 @@
 
 ## Phase 4 — 배포와 추가 측정
 - Linux AppImage, Windows 포터블 ZIP, 태그 시 GitHub Release 자동 업로드
+- 업데이트 확인: 자동 확인은 하지 않음(측정 방해·버전 일관성). 앱의 "업데이트 확인" 버튼과 `tenbin update --check`,
+  그리고 `tenbin sync` 때 새 버전이 있으면 한 줄 알림. 설치는 사용자가 결정
 - 부분 부하 효율 (영상 재생처럼 주기적인 가벼운 작업에서의 전력·마감 시간 놓침)
 - 앱 실행 시간, 화면 렌더링·입력 지연, 부팅 시간 기록
 - 외부 전력계(스마트 플러그) 연동으로 데스크탑 OS 전력 비교

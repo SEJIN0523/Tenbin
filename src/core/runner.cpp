@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "library.hpp"
 #include "scoring.hpp"
 #include "stats.hpp"
 #include "version.hpp"
@@ -283,6 +284,8 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
 
     doc["run"]["finished_at"] = platform::now_iso_utc();
     doc["run"]["duration_s"] = std::chrono::duration<double>(Clock::now() - t_start).count();
+    // Privacy: no account names in saved paths.
+    mask_home(doc, platform::home_dir());
     return doc;
 }
 

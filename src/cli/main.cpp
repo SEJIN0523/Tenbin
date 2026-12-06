@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -14,6 +16,7 @@
 #include <vector>
 
 #include "benchmark.hpp"
+#include "library.hpp"
 #include "platform.hpp"
 #include "result_tools.hpp"
 #include "runner.hpp"
@@ -37,6 +40,13 @@ commands:
   hwinfo     CPU-Z style hardware report (CPU, cache, memory modules, board, GPU, drives) [--json]
   sensors    check power / temperature / clock sensors with a live reading
   compare    compare two results:  tenbin compare BASE.json OTHER.json [--json]
+             or saved runs:         tenbin compare --latest windows hiyori [--runs 3]
+  history    list saved results [--os TEXT] [--profile NAME] [--limit N]
+  recommend  rank the OSes measured on this machine for each use case [--preset ID] [--runs 3]
+  sync       share results through a private git repository (see docs/sync.md)
+               tenbin sync --setup https://github.com/USER/tenbin-results.git
+               tenbin sync [--import FILE...] [--no-push]
+  config     show settings [--results-dir DIR]
   validate   check result files:   tenbin validate FILE...
   version    print version
 
@@ -52,7 +62,7 @@ run options:
   --power-sensor S       auto (default) | none | rapl | battery
   --threads N            threads for multi-thread tests (default: all logical CPUs)
   --work-dir DIR         directory for file-system tests (default: user cache dir)
-  --out FILE             output file (default: tenbin-results/<os>-<time>-<profile>.json)
+  --out FILE             output file (default: <results dir>/runs/<machine>/<os>-<time>-<profile>.json)
   --no-settle            skip the quiet period before the run
   --cooldown SECONDS     pause between tests (default from profile)
   --quiet                only print the output path
@@ -96,12 +106,6 @@ std::string stamp_local() {
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm);
     return buf;
-}
-
-std::string safe_name(std::string s) {
-    for (char& c : s)
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') c = '-';
-    return s.empty() ? "unknown" : s;
 }
 
 int cmd_run(Args& a) {
@@ -167,14 +171,8 @@ int cmd_run(Args& a) {
     log("Tenbin " TENBIN_VERSION " - profile " + opt.profile.name);
     json::Value doc = run_benchmark(opt, log);
 
-    if (out.empty()) {
-        const std::string os = doc.at_path("system.os.id") ? doc.at_path("system.os.id")->string_or("os") : "os";
-        fs::create_directories("tenbin-results");
-        out = (fs::path("tenbin-results") / (safe_name(os) + "-" + stamp_local() + "-" + opt.profile.name + ".json"))
-                  .string();
-    } else if (auto parent = fs::path(out).parent_path(); !parent.empty()) {
-        fs::create_directories(parent);
-    }
+    if (out.empty()) out = result_path(results_dir(load_config()), doc, stamp_local());
+    if (auto parent = fs::path(out).parent_path(); !parent.empty()) fs::create_directories(parent);
     std::string err;
     if (!save_text(out, doc.dump(), &err)) throw std::runtime_error(err);
 
@@ -386,6 +384,298 @@ int cmd_hwinfo(Args& a) {
     return 0;
 }
 
+// ================================================================ library commands
+std::string col(std::string s, std::size_t w) {
+    std::size_t cps = 0;
+    for (unsigned char c : s)
+        if ((c & 0xC0) != 0x80) ++cps;
+    if (cps > w) {
+        // cut on a code point boundary
+        std::size_t keep = 0, seen = 0;
+        while (keep < s.size() && seen < w - 1) {
+            ++keep;
+            while (keep < s.size() && (static_cast<unsigned char>(s[keep]) & 0xC0) == 0x80) ++keep;
+            ++seen;
+        }
+        return s.substr(0, keep) + "~ ";
+    }
+    return s + std::string(w - cps + 1, ' ');
+}
+
+std::string score_of(const json::Value& d, const char* cat) {
+    const auto* v = d.at_path(std::string("scores.") + cat + ".value");
+    return v && v->is_number() ? format_value(v->as_number()) : "-";
+}
+
+int cmd_history(Args& a) {
+    std::string os, profile;
+    std::size_t limit = 30;
+    while (a.more()) {
+        const auto f = a.next();
+        if (f == "--os") os = a.value(f);
+        else if (f == "--profile") profile = a.value(f);
+        else if (f == "--limit") limit = std::stoul(a.value(f));
+        else throw std::runtime_error("unknown option " + f);
+    }
+    const std::string dir = results_dir(load_config());
+    auto all = scan_results(dir);
+    std::vector<const Saved*> rows;
+    for (auto it = all.rbegin(); it != all.rend() && rows.size() < limit; ++it) {
+        if (!os.empty() && !matches_query(it->doc, os)) continue;
+        if (!profile.empty() && (!it->doc.at_path("run.profile") || it->doc.at_path("run.profile")->string_or("") != profile))
+            continue;
+        rows.push_back(&*it);
+    }
+    std::cout << "results in " << dir << " (" << all.size() << " total, newest first, * = this machine)\n\n";
+    if (rows.empty()) {
+        std::cout << "no results yet - run 'tenbin run' first\n";
+        return 0;
+    }
+    const std::string here = platform::hardware_info().find("fingerprint")->as_string();
+    std::cout << "  " << col("date (UTC)", 17) << col("profile", 9) << col("OS", 30) << col("label", 22)
+              << col("perf", 6) << col("eff", 6) << col("resp", 6) << "machine\n";
+    for (const auto* r : rows) {
+        auto s = [&](const char* p) {
+            const auto* v = r->doc.at_path(p);
+            return v && v->is_string() ? v->as_string() : std::string("-");
+        };
+        std::string date = s("run.started_at");
+        if (date.size() >= 16) date = date.substr(0, 10) + " " + date.substr(11, 5);
+        const std::string fp = s("system.hardware.fingerprint");
+        std::cout << (fp == here ? "* " : "  ") << col(date, 17) << col(s("run.profile"), 9)
+                  << col(os_display(r->doc), 30) << col(s("run.label"), 22) << col(score_of(r->doc, "performance"), 6)
+                  << col(score_of(r->doc, "efficiency"), 6) << col(score_of(r->doc, "responsiveness"), 6)
+                  << machine_display(r->doc) << "\n";
+    }
+    return 0;
+}
+
+Selection parse_selection(Args& a, std::vector<std::string>& rest, std::string* preset = nullptr) {
+    Selection sel;
+    while (a.more()) {
+        const auto f = a.next();
+        if (f == "--runs") sel.runs = std::max(1, std::stoi(a.value(f)));
+        else if (f == "--profile") sel.profile = a.value(f);
+        else if (f == "--machine") sel.fingerprint = a.value(f);
+        else if (preset && f == "--preset") *preset = a.value(f);
+        else if (!f.empty() && f[0] == '-') throw std::runtime_error("unknown option " + f);
+        else rest.push_back(f);
+    }
+    return sel;
+}
+
+int cmd_compare_latest(Args& a, bool as_json) {
+    std::vector<std::string> q;
+    Selection sel = parse_selection(a, q);
+    if (q.size() != 2) throw std::runtime_error("usage: tenbin compare --latest OS_A OS_B [--runs N]");
+    auto all = scan_results(results_dir(load_config()));
+    resolve_selection(all, platform::hardware_info().find("fingerprint")->as_string(), sel);
+    auto ra = pick_runs(all, sel, q[0]);
+    auto rb = pick_runs(all, sel, q[1]);
+    for (std::size_t i = 0; i < 2; ++i)
+        if ((i == 0 ? ra : rb).empty())
+            throw std::runtime_error("no '" + sel.profile + "' results matching '" + q[i] +
+                                     "' on this machine (see tenbin history)");
+    if (!as_json)
+        std::cout << "A = median of " << ra.size() << " run(s), B = median of " << rb.size() << " run(s), profile "
+                  << sel.profile << "\n";
+    CompareOptions opt;
+    opt.as_json = as_json;
+    std::cout << compare_results(merge_runs(ra), merge_runs(rb), opt);
+    return 0;
+}
+
+int cmd_recommend(Args& a) {
+    std::vector<std::string> rest;
+    std::string only;
+    Selection sel = parse_selection(a, rest, &only);
+    if (!rest.empty()) throw std::runtime_error("unexpected argument " + rest[0]);
+    auto all = scan_results(results_dir(load_config()));
+    resolve_selection(all, platform::hardware_info().find("fingerprint")->as_string(), sel);
+    auto groups = group_by_os(all, sel);
+    if (groups.size() < 2) {
+        std::cout << "need results from at least two OSes on the same machine and profile";
+        if (!sel.profile.empty()) std::cout << " ('" << sel.profile << "')";
+        std::cout << "; found " << groups.size() << ". See tenbin history.\n";
+        return 0;
+    }
+    std::vector<std::pair<std::string, json::Value>> merged;
+    std::string machine;
+    std::vector<std::string> methods;
+    for (const auto& [key, runs] : groups) {
+        merged.push_back({os_display(*runs.front()), merge_runs(runs)});
+        machine = machine_display(*runs.front());
+        const auto* m = runs.front()->at_path("system.sensors.power.method");
+        methods.push_back(m && m->is_string() ? m->as_string() : "none");
+    }
+    std::cout << "machine: " << machine << "   profile: " << sel.profile << "   newest " << sel.runs
+              << " run(s) per OS\n";
+    bool partial = false;
+    for (const auto& p : presets()) {
+        if (!only.empty() && only != p.id) continue;
+        auto ranked = rank_systems(merged, p);
+        char w[64];
+        std::snprintf(w, sizeof w, "perf %.0f / eff %.0f / resp %.0f", p.w_perf * 100, p.w_eff * 100, p.w_resp * 100);
+        std::cout << "\n" << p.name << " [" << p.id << "]  (" << w << ")\n";
+        for (const auto& r : ranked) {
+            std::string rank = (r.tied ? "=" : " ") + std::to_string(r.rank) + ".";
+            std::cout << "  " << col(rank, 4) << col(r.os, 34) << col(format_value(std::round(r.total)), 7)
+                      << "perf " << col(format_value(r.perf), 6) << "eff " << col(format_value(r.eff), 6) << "resp "
+                      << format_value(r.resp) << "  (" << r.runs << " run" << (r.runs > 1 ? "s" : "") << ")\n";
+            partial = partial || r.eff_partial;
+        }
+    }
+    std::cout << "\n'=' means within 3 % of the next: treat as a tie.\n";
+    if (partial) std::cout << "efficiency is partial for some OSes (no power sensor): battery ranking is less certain.\n";
+    if (std::adjacent_find(methods.begin(), methods.end(), std::not_equal_to<>()) != methods.end())
+        std::cout << "power was measured with different methods on different OSes: compare efficiency with care.\n";
+    for (const auto& [key, runs] : groups)
+        if (runs.size() < 3) {
+            std::cout << "fewer than 3 runs for some OSes: run each OS 3 times for a firmer ranking.\n";
+            break;
+        }
+    std::cout << "not measured: app compatibility (Windows-only programs, anti-cheat games, HWP) - weigh it yourself.\n";
+    return 0;
+}
+
+int git(const std::string& dir, std::vector<std::string> args) {
+    args.insert(args.begin(), {"-C", dir});
+    return platform::run_command("git", args);
+}
+
+int cmd_config(Args& a) {
+    Config c = load_config();
+    bool changed = false;
+    while (a.more()) {
+        const auto f = a.next();
+        if (f == "--results-dir") {
+            c.results_dir = fs::absolute(a.value(f)).string();
+            changed = true;
+        } else {
+            throw std::runtime_error("unknown option " + f);
+        }
+    }
+    if (changed) {
+        std::string err;
+        if (!save_config(c, &err)) throw std::runtime_error(err);
+    }
+    std::cout << "settings file: " << config_path() << "\n"
+              << "results dir:   " << fs::absolute(results_dir(c)).string() << "\n"
+              << "sync remote:   " << (c.remote.empty() ? "(not set up)" : c.remote) << "\n";
+    return 0;
+}
+
+int cmd_sync(Args& a) {
+    std::string setup_url, dir;
+    std::vector<std::string> imports;
+    bool push = true;
+    while (a.more()) {
+        const auto f = a.next();
+        if (f == "--setup") setup_url = a.value(f);
+        else if (f == "--dir") dir = a.value(f);
+        else if (f == "--no-push") push = false;
+        else if (f == "--import") {
+            while (a.more() && a.v[a.i].rfind("--", 0) != 0) imports.push_back(a.next());
+        } else throw std::runtime_error("unknown option " + f);
+    }
+    std::string ver;
+    if (platform::run_capture("git", {"--version"}, ver) != 0)
+        throw std::runtime_error("git was not found. Install Git (Windows: https://git-scm.com/download/win) "
+                                 "and try again - see docs/sync.md");
+    Config c = load_config();
+
+    if (!setup_url.empty()) {
+        if (dir.empty()) dir = (fs::path(platform::data_dir()) / "results").string();
+        dir = fs::absolute(dir).string();
+        if (fs::exists(fs::path(dir) / ".git")) {
+            std::cout << "using existing clone in " << dir << "\n";
+        } else {
+            fs::create_directories(fs::path(dir).parent_path());
+            std::cout << "cloning " << setup_url << " into " << dir << "\n";
+            if (platform::run_command("git", {"clone", setup_url, dir}) != 0)
+                throw std::runtime_error("git clone failed: check the URL and your GitHub login (docs/sync.md)");
+        }
+        c.results_dir = dir;
+        c.remote = setup_url;
+        std::string err;
+        if (!save_config(c, &err)) throw std::runtime_error(err);
+        std::cout << "sync is set up. New results will be saved in " << dir << "\n"
+                  << "run 'tenbin sync' after measuring to upload them.\n";
+        if (fs::exists("tenbin-results") && fs::absolute("tenbin-results") != fs::path(dir))
+            std::cout << "tip: older results in ./tenbin-results can be added with "
+                         "'tenbin sync --import tenbin-results/*.json'\n";
+        return 0;
+    }
+    if (c.remote.empty() || !fs::exists(fs::path(results_dir(c)) / ".git"))
+        throw std::runtime_error("sync is not set up yet: tenbin sync --setup https://github.com/USER/tenbin-results.git");
+    const std::string d = results_dir(c);
+
+    int imported = 0;
+    for (const auto& f : imports) {
+        std::string err;
+        auto doc = load_result(f, &err);
+        if (!doc || !validate_result(*doc).empty()) {
+            std::cerr << "skipped " << f << ": not a valid Tenbin result\n";
+            continue;
+        }
+        mask_home(*doc, platform::home_dir());
+        std::string stamp = doc->at_path("run.started_at")->string_or("unknown");
+        stamp.erase(std::remove_if(stamp.begin(), stamp.end(), [](char ch) { return ch == '-' || ch == ':'; }),
+                    stamp.end());
+        std::replace(stamp.begin(), stamp.end(), 'T', '-');
+        const std::string to = result_path(d, *doc, stamp);
+        fs::create_directories(fs::path(to).parent_path());
+        if (fs::exists(to)) continue;
+        if (!save_text(to, doc->dump(), &err)) throw std::runtime_error(err);
+        ++imported;
+    }
+    if (!imports.empty()) std::cout << "imported " << imported << " result(s)\n";
+
+    std::cout << "downloading results from other computers...\n";
+    if (git(d, {"pull", "--rebase", "--autostash"}) != 0)
+        std::cerr << "warning: could not download (offline or not logged in?). Continuing with local results.\n";
+
+    if (!fs::exists(fs::path(d) / "runs")) {
+        std::cout << "no results to upload yet\n";
+        return 0;
+    }
+    git(d, {"add", "runs"});
+    std::string status;
+    platform::run_capture("git", {"-C", d, "status", "--porcelain", "--", "runs"}, status);
+    int added = 0;
+    for (std::size_t p = 0; p < status.size(); p = status.find('\n', p) + 1) {
+        if (status.compare(p, 2, "A ") == 0) ++added;
+        if (status.find('\n', p) == std::string::npos) break;
+    }
+    if (status.empty()) {
+        std::cout << "nothing new to upload\n";
+    } else {
+        std::string who;
+        platform::run_capture("git", {"-C", d, "config", "user.email"}, who);
+        std::vector<std::string> args = {"-C", d};
+        if (who.find('@') == std::string::npos)
+            args.insert(args.end(), {"-c", "user.name=Tenbin", "-c", "user.email=tenbin@localhost"});
+        const auto info = platform::os_info();
+        const std::string from = info.find("pretty_name") && info.find("pretty_name")->is_string()
+                                     ? info.find("pretty_name")->as_string()
+                                     : std::string("unknown OS");
+        args.insert(args.end(), {"commit", "-m", "results: " + std::to_string(std::max(added, 1)) + " run(s) from " + from});
+        if (platform::run_command("git", args) != 0) throw std::runtime_error("git commit failed");
+    }
+    if (!push) {
+        std::cout << "--no-push: changes stay local\n";
+    } else if (git(d, {"push"}) != 0) {
+        throw std::runtime_error("upload failed: check your login / token (docs/sync.md). "
+                                 "Results are safe locally; run 'tenbin sync' again later.");
+    } else {
+        std::cout << "done. The report on GitHub updates in about a minute.\n";
+    }
+    std::string newest;
+    if (platform::run_capture("git", {"-C", d, "log", "-1", "--format=%cr"}, newest) == 0 && !newest.empty())
+        std::cout << "last change: " << newest;
+    return 0;
+}
+
 int cmd_sensors() {
     auto probe = platform::open_power_sensor("auto");
     for (const auto& n : probe.notes) std::cout << "power: " << n << "\n";
@@ -406,6 +696,14 @@ int cmd_sensors() {
 int cmd_compare(Args& a) {
     std::vector<std::string> files;
     CompareOptions opt;
+    for (const auto& x : a.v)
+        if (x == "--json") opt.as_json = true;
+    if (std::find(a.v.begin() + static_cast<std::ptrdiff_t>(a.i), a.v.end(), "--latest") != a.v.end()) {
+        a.v.erase(std::remove_if(a.v.begin() + static_cast<std::ptrdiff_t>(a.i), a.v.end(),
+                                 [](const std::string& x) { return x == "--latest" || x == "--json"; }),
+                  a.v.end());
+        return cmd_compare_latest(a, opt.as_json);
+    }
     while (a.more()) {
         const auto f = a.next();
         if (f == "--json") opt.as_json = true;
@@ -464,6 +762,10 @@ int main(int argc, char** argv) {
         if (cmd == "info") return cmd_info(a);
         if (cmd == "sensors") return cmd_sensors();
         if (cmd == "hwinfo") return cmd_hwinfo(a);
+        if (cmd == "history") return cmd_history(a);
+        if (cmd == "recommend") return cmd_recommend(a);
+        if (cmd == "sync") return cmd_sync(a);
+        if (cmd == "config") return cmd_config(a);
         if (cmd == "compare") return cmd_compare(a);
         if (cmd == "validate") return cmd_validate(a);
         if (cmd == "version" || cmd == "--version" || cmd == "-V") {

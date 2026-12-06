@@ -49,6 +49,12 @@ jobs:
           python3 -m pip install --quiet jsonschema
           python3 tools/check_schema.py results/*.json
 
+      - name: Report builder (results repository workflow)
+        run: |
+          python3 tools/build_report.py results --out report --readme report/README.md
+          python3 -c "import sqlite3; n = sqlite3.connect('report/tenbin.db').execute('select count(*) from runs').fetchone()[0]; assert n >= 2, n; print(n, 'runs in db')"
+          head -20 report/README.md
+
       - name: Upload
         uses: actions/upload-artifact@v4
         with:

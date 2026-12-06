@@ -5,6 +5,7 @@
 #include <string>
 
 #include "json.hpp"
+#include "library.hpp"
 #include "platform.hpp"
 #include "result_tools.hpp"
 #include "runner.hpp"
@@ -209,7 +210,65 @@ static void test_smbios() {
     platform::smbios_to_json(cut);
 }
 
+static json::Value fake_run(const std::string& os, double perf_value, const std::string& when) {
+    json::Value d = json::Value::object();
+    d["format"] = "tenbin-result";
+    d["run"]["id"] = when;
+    d["run"]["started_at"] = when;
+    d["run"]["profile"] = "standard";
+    d["run"]["work_dir"] = "/home/sejin/.cache/tenbin";
+    d["system"]["os"]["id"] = os;
+    d["system"]["os"]["pretty_name"] = os;
+    d["system"]["hardware"]["fingerprint"] = "fp";
+    auto add = [&](const char* id, const char* cat, double v, double ref) {
+        json::Value t = json::Value::object();
+        t["id"] = id;
+        t["category"] = cat;
+        t["direction"] = "higher_is_better";
+        t["reference"] = ref;
+        t["status"] = "ok";
+        t["value"] = v;
+        d["tests"].push_back(t);
+    };
+    add("p", "performance", perf_value, 100);
+    add("e", "efficiency", 100, 100);
+    add("r", "responsiveness", 100, 100);
+    return d;
+}
+
+static void test_library() {
+    json::Value d = fake_run("x", 1, "t");
+    d["run"]["command_line"] = "tenbin run --out /home/sejin/r.json";
+    CHECK(mask_home(d, "/home/sejin") == 2);
+    CHECK(d.at_path("run.work_dir")->as_string() == "~/.cache/tenbin");
+    CHECK(d.at_path("run.command_line")->as_string() == "tenbin run --out ~/r.json");
+    json::Value w = json::Value::object();
+    w["p"] = "C:\\Users\\Sejin\\AppData\\Local";
+    w["q"] = "C:/Users/Sejin/AppData";   // forward slashes are masked too
+    CHECK(mask_home(w, "C:\\Users\\Sejin") == 2);
+    CHECK(w.find("p")->as_string() == "~\\AppData\\Local");
+    CHECK(w.find("q")->as_string() == "~/AppData");
+
+    // Median of three runs, scores recomputed.
+    json::Value a = fake_run("win", 100, "1"), b = fake_run("win", 300, "2"), c = fake_run("win", 200, "3");
+    json::Value m = merge_runs({&c, &b, &a});
+    CHECK(near(m.at_path("scores.performance.value")->as_number(), 2000));   // median 200 vs ref 100
+    CHECK(m.find("merged_from")->as_array().size() == 3);
+
+    // Ranking with a tie (within 3 %).
+    json::Value x = fake_run("A", 100, "1"), y = fake_run("B", 102, "1"), z = fake_run("C", 150, "1");
+    std::vector<std::pair<std::string, json::Value>> merged = {
+        {"A", merge_runs({&x})}, {"B", merge_runs({&y})}, {"C", merge_runs({&z})}};
+    auto r = rank_systems(merged, presets()[1]);   // performance-heavy
+    CHECK(r.size() == 3);
+    if (r.size() == 3) {
+        CHECK(r[0].os == "C" && r[0].rank == 1 && !r[0].tied);
+        CHECK(r[1].rank == 2 && r[2].rank == 2 && r[1].tied && r[2].tied);
+    }
+}
+
 int main() {
+    test_library();
     test_smbios();
     test_json_roundtrip();
     test_json_errors();

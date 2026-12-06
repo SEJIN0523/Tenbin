@@ -87,6 +87,16 @@ std::string temp_dir();
 std::string default_work_dir();
 std::string filesystem_type(const std::string& path);   // "ext4", "btrfs", "NTFS", ...
 std::string now_iso_utc();
+
+// Per-user folders: home, settings (config.json), data (results clone).
+std::string home_dir();
+std::string config_dir();   // ~/.config/tenbin, %APPDATA%\tenbin
+std::string data_dir();     // ~/.local/share/tenbin, %LOCALAPPDATA%\tenbin
+// Runs a program found on PATH with the console attached; returns its exit code
+// (-1 if it could not be started).
+int run_command(const std::string& program, const std::vector<std::string>& args);
+// Same, but captures standard output.
+int run_capture(const std::string& program, const std::vector<std::string>& args, std::string& out);
 // Memory straight from the OS (mmap / VirtualAlloc), bypassing the C heap,
 // so that first-touch page faults are really measured.
 void* os_alloc(std::size_t bytes);
