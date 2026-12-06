@@ -17,7 +17,12 @@ Hiyori OS(Fedora Kinoite/KDE), Kokage OS(Debian 13/LXQt), Windows 10/11을 한 P
   전력 테스트만 `skipped`로 남고 효율 점수에 `partial` 표시가 붙습니다.
 - 성능 점수에는 중앙값 기준 점수와 함께 **최고성능(peak)** 점수가 같이 나옵니다.
 
-## 현재 단계: Phase 1 — 공통 명령줄 엔진 + JSON 결과 형식
+## 데스크탑 앱
+
+측정·결과·비교·추천·기록·하드웨어 여섯 화면의 Qt Quick 앱(`tenbin-gui`)이 있습니다. Windows는 설치 없는 폴더,
+Linux는 KDE/LXQt에 이미 있는 Qt 6로 실행됩니다. 받기와 사용법: **[docs/gui.md](docs/gui.md)**
+
+## 명령줄
 
 ```
 tenbin run      벤치마크 실행 → JSON 결과 파일
