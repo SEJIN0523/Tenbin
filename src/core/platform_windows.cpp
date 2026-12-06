@@ -14,8 +14,12 @@
 #include <powerbase.h>
 #include <setupapi.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <tuple>
 #include <cwchar>
 #include <vector>
 
@@ -360,6 +364,168 @@ SensorProbe open_power_sensor(const std::string& pref) {
     if (!p.sensor && pref == "rapl")
         p.notes.push_back("RAPL needs a kernel driver on Windows; not supported in this version");
     return p;
+}
+
+// ================================================================ hardware details
+bool read_smbios(std::vector<std::uint8_t>& table, std::string* note) {
+    const DWORD sig = 0x52534D42;  // 'RSMB'
+    const UINT size = GetSystemFirmwareTable(sig, 0, nullptr, 0);
+    if (size <= 8) {
+        if (note) *note = "Windows did not return an SMBIOS table";
+        return false;
+    }
+    std::vector<std::uint8_t> raw(size);
+    if (GetSystemFirmwareTable(sig, 0, raw.data(), size) != size) {
+        if (note) *note = "reading the SMBIOS table failed";
+        return false;
+    }
+    // RawSMBIOSData: 4 version bytes, DWORD length, then the structures.
+    DWORD len = 0;
+    std::memcpy(&len, raw.data() + 4, sizeof len);
+    if (len > size - 8) len = size - 8;
+    table.assign(raw.begin() + 8, raw.begin() + 8 + len);
+    return true;
+}
+
+json::Value dmi_fallback() { return json::Value(); }
+
+json::Value cpu_caches() {
+    json::Value out = json::Value::array();
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationCache, nullptr, &len);
+    if (!len) return out;
+    std::vector<char> buf(len);
+    if (!GetLogicalProcessorInformationEx(RelationCache,
+                                          reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &len))
+        return out;
+    struct Key {
+        int level, type;
+        double kb;
+        bool operator<(const Key& o) const {
+            return std::tie(level, type, kb) < std::tie(o.level, o.type, o.kb);
+        }
+    };
+    std::map<Key, int> counts;
+    for (DWORD off = 0; off < len;) {
+        auto* e = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + off);
+        const auto& c = e->Cache;
+        if (c.Type != CacheTrace) counts[{c.Level, static_cast<int>(c.Type), c.CacheSize / 1024.0}]++;
+        off += e->Size;
+    }
+    // Order: L1 data, L1 instruction, L2, L3.
+    std::vector<std::pair<Key, int>> v(counts.begin(), counts.end());
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) {
+        auto rank = [](int t) { return t == CacheData ? 0 : t == CacheInstruction ? 1 : 2; };
+        return std::make_pair(a.first.level, rank(a.first.type)) < std::make_pair(b.first.level, rank(b.first.type));
+    });
+    for (const auto& [k, n] : v) {
+        json::Value c = json::Value::object();
+        c["level"] = k.level;
+        c["type"] = k.type == CacheData ? "data" : k.type == CacheInstruction ? "instruction" : "unified";
+        c["size_kb"] = k.kb;
+        c["count"] = n;
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::optional<double> cpu_max_mhz() {
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    std::vector<ProcessorPowerInformation> ppi(si.dwNumberOfProcessors);
+    const auto bytes = static_cast<ULONG>(ppi.size() * sizeof(ProcessorPowerInformation));
+    if (ppi.empty() || CallNtPowerInformation(ProcessorInformation, nullptr, 0, ppi.data(), bytes) != 0)
+        return std::nullopt;
+    return static_cast<double>(ppi[0].MaxMhz);
+}
+
+std::optional<std::string> cpu_microcode() {
+    std::uint8_t rev[8] = {};
+    DWORD size = sizeof rev;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"Update Revision",
+                     RRF_RT_REG_BINARY, nullptr, rev, &size) != ERROR_SUCCESS || size < 8)
+        return std::nullopt;
+    std::uint32_t hi = 0;
+    std::memcpy(&hi, rev + 4, 4);
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "0x%x", hi);
+    return std::string(buf);
+}
+
+json::Value gpu_list() {
+    json::Value out = json::Value::array();
+    std::vector<std::wstring> seen;
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof dd;
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd.cb = sizeof dd) {
+        std::wstring nm = dd.DeviceString;
+        if (nm.empty() || std::find(seen.begin(), seen.end(), nm) != seen.end()) continue;
+        seen.push_back(nm);
+        std::string id = narrow(dd.DeviceID), v, d;
+        if (auto p = id.find("VEN_"); p != std::string::npos) v = id.substr(p + 4, 4);
+        if (auto p = id.find("DEV_"); p != std::string::npos) d = id.substr(p + 4, 4);
+        for (auto* s : {&v, &d})
+            for (auto& ch : *s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        json::Value g = json::Value::object();
+        g["name"] = trim(narrow(nm));
+        g["vendor_id"] = v.empty() ? json::Value() : json::Value(v);
+        g["device_id"] = d.empty() ? json::Value() : json::Value(d);
+        g["driver"] = json::Value();
+        out.push_back(g);
+    }
+    return out;
+}
+
+json::Value storage_list() {
+    json::Value out = json::Value::array();
+    for (int n = 0; n < 16; ++n) {
+        const std::wstring path = L"\\\\.\\PhysicalDrive" + std::to_wstring(n);
+        HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        STORAGE_PROPERTY_QUERY q{};
+        q.PropertyId = StorageDeviceProperty;
+        q.QueryType = PropertyStandardQuery;
+        std::vector<char> buf(4096);
+        DWORD got = 0;
+        json::Value s = json::Value::object();
+        std::string bus = "other";
+        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, buf.data(), static_cast<DWORD>(buf.size()),
+                            &got, nullptr) &&
+            got >= sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
+            auto* desc = reinterpret_cast<STORAGE_DEVICE_DESCRIPTOR*>(buf.data());
+            auto field = [&](DWORD off) {
+                return off && off < got ? trim(std::string(buf.data() + off, strnlen(buf.data() + off, got - off)))
+                                        : std::string();
+            };
+            std::string model = trim(field(desc->VendorIdOffset) + " " + field(desc->ProductIdOffset));
+            s["model"] = model.empty() ? json::Value("PhysicalDrive" + std::to_string(n)) : json::Value(model);
+            switch (desc->BusType) {
+                case BusTypeNvme: bus = "NVMe"; break;
+                case BusTypeSata: bus = "SATA"; break;
+                case BusTypeUsb: bus = "USB"; break;
+                case BusTypeSd: bus = "SD"; break;
+                default: break;
+            }
+        } else {
+            s["model"] = "PhysicalDrive" + std::to_string(n);
+        }
+        DISK_GEOMETRY_EX geo{};
+        s["size_bytes"] = DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, nullptr, 0, &geo, sizeof geo, &got, nullptr)
+                              ? json::Value(static_cast<double>(geo.DiskSize.QuadPart))
+                              : json::Value();
+        STORAGE_PROPERTY_QUERY sq{};
+        sq.PropertyId = StorageDeviceSeekPenaltyProperty;
+        sq.QueryType = PropertyStandardQuery;
+        DEVICE_SEEK_PENALTY_DESCRIPTOR sp{};
+        bool hdd = false;
+        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &sq, sizeof sq, &sp, sizeof sp, &got, nullptr))
+            hdd = sp.IncursSeekPenalty != FALSE;
+        s["kind"] = bus == "NVMe" ? "nvme-ssd" : hdd ? "hdd" : "ssd";
+        s["bus"] = bus;
+        CloseHandle(h);
+        out.push_back(s);
+    }
+    return out;
 }
 
 // ================================================================ process / io

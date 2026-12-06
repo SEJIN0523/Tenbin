@@ -38,6 +38,8 @@ jobs:
       - name: Smoke run (full test list)
         run: |
           ./build/tenbin info
+          ./build/tenbin hwinfo
+          ./build/tenbin run --profile stress --minutes 0.25 --no-settle --out results/linux-${{ matrix.compiler }}-stress.json
           ./build/tenbin run --profile smoke --no-settle --label "CI ${{ matrix.compiler }}" --tag ci \
             --out results/linux-${{ matrix.compiler }}.json
           ./build/tenbin validate results/linux-${{ matrix.compiler }}.json
@@ -84,6 +86,9 @@ jobs:
         shell: pwsh
         run: |
           .\build\Release\tenbin.exe info
+          .\build\Release\tenbin.exe hwinfo
+          .\build\Release\tenbin.exe run --profile stress --minutes 0.25 --no-settle --out results\windows-${{ matrix.toolset }}-stress.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           .\build\Release\tenbin.exe run --profile smoke --no-settle --label "CI ${{ matrix.toolset }}" --tag ci `
             --out results\windows-${{ matrix.toolset }}.json
           .\build\Release\tenbin.exe validate results\windows-${{ matrix.toolset }}.json

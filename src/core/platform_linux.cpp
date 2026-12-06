@@ -17,6 +17,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -492,6 +493,176 @@ SensorProbe open_power_sensor(const std::string& pref) {
     if (pref == "auto" || pref == "battery") p.sensor = try_battery(p.notes);
     if (!p.sensor && (pref == "auto" || pref == "rapl")) p.sensor = try_rapl(p.notes);
     return p;
+}
+
+// ================================================================ hardware details
+bool read_smbios(std::vector<std::uint8_t>& table, std::string* note) {
+    std::ifstream f("/sys/firmware/dmi/tables/DMI", std::ios::binary);
+    if (!f) {
+        if (note)
+            *note = fs::exists("/sys/firmware/dmi/tables/DMI")
+                        ? "memory modules need root on Linux: run 'sudo tenbin hwinfo' to see them"
+                        : "no SMBIOS table (virtual machine or non-PC hardware)";
+        return false;
+    }
+    table.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return !table.empty();
+}
+
+json::Value dmi_fallback() {
+    const fs::path dmi = "/sys/class/dmi/id";
+    json::Value o = json::Value::object();
+    json::Value bios = json::Value::object(), sys = json::Value::object(), board = json::Value::object();
+    bios["vendor"] = str_or_null(read_line(dmi / "bios_vendor"));
+    bios["version"] = str_or_null(read_line(dmi / "bios_version"));
+    bios["date"] = str_or_null(read_line(dmi / "bios_date"));
+    sys["vendor"] = str_or_null(read_line(dmi / "sys_vendor"));
+    sys["product"] = str_or_null(read_line(dmi / "product_name"));
+    sys["version"] = str_or_null(read_line(dmi / "product_version"));
+    board["vendor"] = str_or_null(read_line(dmi / "board_vendor"));
+    board["name"] = str_or_null(read_line(dmi / "board_name"));
+    board["version"] = str_or_null(read_line(dmi / "board_version"));
+    o["bios"] = bios;
+    o["system"] = sys;
+    o["board"] = board;
+    return o;
+}
+
+json::Value cpu_caches() {
+    json::Value out = json::Value::array();
+    const unsigned logical = std::max(1u, static_cast<unsigned>(sysconf(_SC_NPROCESSORS_ONLN)));
+    std::error_code ec;
+    std::vector<fs::path> dirs;
+    for (const auto& e : fs::directory_iterator("/sys/devices/system/cpu/cpu0/cache", ec))
+        if (e.path().filename().string().rfind("index", 0) == 0) dirs.push_back(e.path());
+    std::sort(dirs.begin(), dirs.end());
+    for (const auto& d : dirs) {
+        auto level = read_number(d / "level");
+        auto type = read_line(d / "type");
+        auto size = read_line(d / "size");   // e.g. "32K", "16384K"
+        if (!level || !type || !size || size->empty()) continue;
+        double kb = std::strtod(size->c_str(), nullptr);
+        if (size->back() == 'M') kb *= 1024;
+        // How many CPUs share one instance -> number of instances.
+        unsigned sharing = 1;
+        if (auto list = read_line(d / "shared_cpu_list")) {
+            sharing = 0;
+            std::stringstream ss(*list);
+            std::string part;
+            while (std::getline(ss, part, ',')) {
+                auto dash = part.find('-');
+                if (dash == std::string::npos) sharing += 1;
+                else sharing += static_cast<unsigned>(std::stoul(part.substr(dash + 1)) - std::stoul(part.substr(0, dash)) + 1);
+            }
+            sharing = std::max(1u, sharing);
+        }
+        json::Value c = json::Value::object();
+        c["level"] = *level;
+        c["type"] = *type == "Data" ? "data" : *type == "Instruction" ? "instruction" : "unified";
+        c["size_kb"] = kb;
+        c["count"] = std::max(1u, logical / sharing);
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::optional<double> cpu_max_mhz() {
+    if (auto khz = read_number("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")) return *khz / 1000.0;
+    return std::nullopt;
+}
+
+std::optional<std::string> cpu_microcode() {
+    if (auto t = read_text("/proc/cpuinfo")) {
+        std::istringstream in(*t);
+        std::string line;
+        while (std::getline(in, line))
+            if (line.rfind("microcode", 0) == 0) {
+                auto c = line.find(':');
+                if (c != std::string::npos) return trim(line.substr(c + 1));
+            }
+    }
+    return std::nullopt;
+}
+
+namespace {
+// Names from the pci.ids database shipped by most distributions (hwdata / pciutils).
+std::string pci_name(const std::string& vendor, const std::string& device) {
+    for (const char* path : {"/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"}) {
+        std::ifstream f(path);
+        if (!f) continue;
+        std::string line, vname;
+        bool in_vendor = false;
+        while (std::getline(f, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            if (line[0] != '\t') {
+                if (in_vendor) break;
+                if (line.rfind(vendor, 0) == 0) {
+                    in_vendor = true;
+                    vname = trim(line.substr(vendor.size()));
+                }
+            } else if (in_vendor && line.size() > 1 && line[1] != '\t' && line.compare(1, device.size(), device) == 0) {
+                return vname + " " + trim(line.substr(1 + device.size()));
+            }
+        }
+        if (in_vendor) return vname + " device " + device;
+    }
+    return {};
+}
+}  // namespace
+
+json::Value gpu_list() {
+    json::Value out = json::Value::array();
+    std::error_code ec;
+    std::set<std::string> seen;
+    for (const auto& e : fs::directory_iterator("/sys/class/drm", ec)) {
+        const auto name = e.path().filename().string();
+        if (name.rfind("card", 0) != 0 || name.find('-') != std::string::npos) continue;
+        const auto dev = e.path() / "device";
+        auto vendor = read_line(dev / "vendor");
+        auto device = read_line(dev / "device");
+        if (!vendor || !device) continue;
+        std::string v = vendor->substr(vendor->rfind('x') + 1), d = device->substr(device->rfind('x') + 1);
+        if (!seen.insert(v + ":" + d + ":" + fs::canonical(dev, ec).string()).second) continue;
+        std::string driver;
+        if (auto ue = read_text(dev / "uevent")) {
+            auto pos = ue->find("DRIVER=");
+            if (pos != std::string::npos) driver = ue->substr(pos + 7, ue->find('\n', pos) - pos - 7);
+        }
+        json::Value g = json::Value::object();
+        std::string nm = pci_name(v, d);
+        g["name"] = nm.empty() ? json::Value("PCI " + v + ":" + d) : json::Value(nm);
+        g["vendor_id"] = v;
+        g["device_id"] = d;
+        g["driver"] = driver.empty() ? json::Value() : json::Value(driver);
+        out.push_back(g);
+    }
+    return out;
+}
+
+json::Value storage_list() {
+    json::Value out = json::Value::array();
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator("/sys/block", ec)) {
+        const auto name = e.path().filename().string();
+        for (const char* skip : {"loop", "ram", "zram", "dm-", "sr", "md", "nbd"})
+            if (name.rfind(skip, 0) == 0) goto next;
+        {
+            auto sectors = read_number(e.path() / "size");
+            if (!sectors || *sectors <= 0) continue;
+            auto model = read_line(e.path() / "device/model");
+            const bool rot = read_number(e.path() / "queue/rotational").value_or(0) > 0;
+            const bool nvme = name.rfind("nvme", 0) == 0;
+            const bool removable = read_number(e.path() / "removable").value_or(0) > 0;
+            json::Value s = json::Value::object();
+            s["model"] = model ? json::Value(*model) : json::Value(name);
+            s["size_bytes"] = *sectors * 512.0;
+            s["kind"] = nvme ? "nvme-ssd" : rot ? "hdd" : "ssd";
+            s["bus"] = nvme ? "NVMe" : removable ? "removable" : "SATA/other";
+            out.push_back(s);
+        }
+    next:;
+    }
+    return out;
 }
 
 // ================================================================ process / io

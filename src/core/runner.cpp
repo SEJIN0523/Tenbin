@@ -74,7 +74,9 @@ json::Value string_array(const std::vector<std::string>& v) {
 
 std::vector<const TestDef*> select_tests(const RunOptions& opt) {
     std::vector<const TestDef*> out;
+    const bool stress_profile = opt.profile.name == "stress";
     for (const auto& t : all_tests()) {
+        if (t.stress != stress_profile) continue;
         if (!opt.categories.empty() &&
             std::find(opt.categories.begin(), opt.categories.end(), t.category) == opt.categories.end())
             continue;
@@ -107,6 +109,7 @@ json::Value system_snapshot(const std::string& power_sensor_pref) {
     json::Value s = json::Value::object();
     s["os"] = platform::os_info();
     s["hardware"] = platform::hardware_info();
+    s["hardware"]["details"] = platform::hardware_details();
     json::Value power = platform::power_state();
     power["mode"] = platform::power_mode();
     s["power"] = power;
@@ -145,6 +148,7 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
     Context ctx;
     ctx.profile = opt.profile;
     if (opt.cooldown_s >= 0) ctx.profile.cooldown_s = opt.cooldown_s;
+    if (opt.minutes > 0 && ctx.profile.name == "stress") ctx.profile.sustained_s = opt.minutes * 60.0;
     const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
     ctx.threads = opt.threads ? opt.threads : hw;
     ctx.self_exe = platform::self_exe_path();
@@ -166,6 +170,7 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
     run["tags"] = string_array(opt.tags);
     run["power_mode_label"] = opt.power_mode_label.empty() ? json::Value() : json::Value(opt.power_mode_label);
     run["threads"] = ctx.threads;
+    run["stress_s"] = ctx.profile.name == "stress" ? json::Value(ctx.profile.sustained_s) : json::Value();
     run["work_dir"] = ctx.work_dir;
     run["command_line"] = opt.command_line;
     doc["run"] = run;

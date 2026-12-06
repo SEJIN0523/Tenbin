@@ -34,16 +34,18 @@ commands:
   run        run the benchmark and write a JSON result
   list       list tests and profiles
   info       show the system snapshot (OS, hardware, power mode, sensors)
+  hwinfo     CPU-Z style hardware report (CPU, cache, memory modules, board, GPU, drives) [--json]
   sensors    check power / temperature / clock sensors with a live reading
   compare    compare two results:  tenbin compare BASE.json OTHER.json [--json]
   validate   check result files:   tenbin validate FILE...
   version    print version
 
 run options:
-  --profile NAME         smoke | quick | standard (default) | full
+  --profile NAME         smoke | quick | standard (default) | full | stress
+  --minutes N            stress length in minutes (stress profile, default 10)
   --only IDS             comma list of test ids or prefixes (e.g. cpu,resp.timer_sleep)
   --skip IDS             comma list of test ids or prefixes to leave out
-  --category NAMES       performance,efficiency,responsiveness (or perf,eff,resp)
+  --category NAMES       performance,efficiency,responsiveness,stress (or perf,eff,resp)
   --label TEXT           free text stored with the result ("Hiyori 0.3 before update")
   --tag TAG              add a tag, repeatable ("before-update", "battery")
   --power-mode-label T   name the power mode yourself ("Windows Best performance")
@@ -115,7 +117,7 @@ int cmd_run(Args& a) {
         const std::string f = a.next();
         if (f == "--profile") {
             auto p = profile_by_name(a.value(f));
-            if (!p) throw std::runtime_error("unknown profile (use smoke, quick, standard or full)");
+            if (!p) throw std::runtime_error("unknown profile (use smoke, quick, standard, full or stress)");
             opt.profile = *p;
         } else if (f == "--only") {
             opt.only = split(a.value(f));
@@ -146,6 +148,9 @@ int cmd_run(Args& a) {
             out = a.value(f);
         } else if (f == "--no-settle") {
             opt.settle = false;
+        } else if (f == "--minutes") {
+            opt.minutes = std::stod(a.value(f));
+            if (opt.minutes <= 0) throw std::runtime_error("--minutes must be positive");
         } else if (f == "--cooldown") {
             opt.cooldown_s = std::stod(a.value(f));
         } else if (f == "--quiet") {
@@ -173,7 +178,26 @@ int cmd_run(Args& a) {
     std::string err;
     if (!save_text(out, doc.dump(), &err)) throw std::runtime_error(err);
 
-    if (!quiet) {
+    if (!quiet && opt.profile.name == "stress") {
+        auto test_val = [&](const char* id, const char* key) -> std::string {
+            for (const auto& t : doc["tests"].as_array()) {
+                if (t.find("id")->as_string() != id) continue;
+                const json::Value* v = key ? t.find("extra")->find(key) : t.find("value");
+                if (v && v->is_number()) return format_value(v->as_number());
+                return t.find("status")->as_string() == "ok" ? "-" : t.find("status")->as_string();
+            }
+            return "-";
+        };
+        std::cerr << "\nstress summary:\n"
+                  << "  wrong results:        " << test_val("stress.errors", nullptr) << " (0 = stable)\n"
+                  << "  throughput retention: " << test_val("stress.retention", nullptr) << " %\n"
+                  << "  throttling after:     " << test_val("stress.retention", "throttle_after_s") << " s\n"
+                  << "  steady clock:         " << test_val("stress.retention", "steady_freq_mhz") << " MHz\n"
+                  << "  steady / max temp:    " << test_val("stress.retention", "steady_temp_c") << " / "
+                  << test_val("stress.retention", "max_temp_c") << " C\n"
+                  << "  steady power:         " << test_val("stress.retention", "steady_power_w") << " W\n"
+                  << "  wake-up p99 in load:  " << test_val("stress.latency_p99", nullptr) << " us\n\n";
+    } else if (!quiet) {
         std::cerr << "\nscores (1000 = reference machine, scoring v1):\n";
         for (const char* c : {"performance", "efficiency", "responsiveness"}) {
             const auto* s = doc.at_path(std::string("scores.") + c);
@@ -259,6 +283,109 @@ int cmd_info(Args& a) {
     return 0;
 }
 
+std::string mb_or_gb(double kb) {
+    char buf[32];
+    if (kb >= 1024) std::snprintf(buf, sizeof buf, "%g MB", kb / 1024.0);
+    else std::snprintf(buf, sizeof buf, "%g KB", kb);
+    return buf;
+}
+
+int cmd_hwinfo(Args& a) {
+    bool as_json = false;
+    while (a.more()) {
+        const auto f = a.next();
+        if (f == "--json") as_json = true;
+        else throw std::runtime_error("unknown option " + f);
+    }
+    const json::Value d = platform::hardware_details();
+    if (as_json) {
+        std::cout << d.dump();
+        return 0;
+    }
+    auto s = [&](const char* path) -> std::string {
+        const auto* v = d.at_path(path);
+        if (!v || v->is_null()) return "-";
+        if (v->is_string()) return v->as_string();
+        if (v->is_number()) return format_value(v->as_number());
+        return "-";
+    };
+    auto line = [](const char* k, const std::string& v) {
+        std::string key = k;
+        key.resize(13, ' ');
+        std::cout << "  " << key << v << "\n";
+    };
+
+    std::cout << "CPU\n";
+    line("Name", s("cpu.name"));
+    line("Vendor", s("cpu.vendor") + "   family " + s("cpu.family") + "  model " + s("cpu.model_id") +
+                       "  stepping " + s("cpu.stepping") + "  (" + s("cpu.signature") + ")");
+    line("Cores", s("cpu.cores") + " cores / " + s("cpu.threads") + " threads" +
+                      (s("cpu.socket") != "-" ? "   socket " + s("cpu.socket") : ""));
+    line("Clock", "max " + s("cpu.max_mhz") + " MHz   now " + s("cpu.current_mhz") + " MHz");
+    std::string caches;
+    if (const auto* c = d.at_path("cpu.caches"); c && c->is_array())
+        for (const auto& x : c->as_array()) {
+            const std::string t = x.find("type")->as_string();
+            std::string label = "L" + format_value(x.find("level")->as_number()) +
+                                (t == "data" ? "d" : t == "instruction" ? "i" : "");
+            const double n = x.find("count")->as_number();
+            if (!caches.empty()) caches += ", ";
+            caches += label + " " + (n > 1 ? format_value(n) + " x " : "") + mb_or_gb(x.find("size_kb")->as_number());
+        }
+    line("Cache", caches.empty() ? "-" : caches);
+    std::string feats;
+    if (const auto* f = d.at_path("cpu.features"); f && f->is_array())
+        for (const auto& x : f->as_array()) feats += (feats.empty() ? "" : " ") + x.as_string();
+    line("Instructions", feats.empty() ? "-" : feats + "  [" + s("cpu.isa_level") + "]");
+    line("Microcode", s("cpu.microcode"));
+
+    std::cout << "\nBoard / BIOS\n";
+    line("System", s("system.vendor") + " " + s("system.product"));
+    line("Board", s("board.vendor") + " " + s("board.name") + (s("board.version") != "-" ? " (" + s("board.version") + ")" : ""));
+    line("BIOS", s("bios.vendor") + " " + s("bios.version") + "  " + s("bios.date"));
+
+    std::cout << "\nMemory\n";
+    const auto* tb = d.at_path("memory.total_bytes");
+    line("Total", tb && tb->is_number() ? format_value(tb->as_number() / 1073741824.0) + " GiB usable" : "-");
+    line("Slots", s("memory.slots_used") + " used / " + s("memory.slots_total"));
+    if (const auto* m = d.at_path("memory.modules"); m && m->is_array() && !m->as_array().empty()) {
+        for (const auto& x : m->as_array()) {
+            auto g = [&](const char* k) {
+                const auto* v = x.find(k);
+                if (!v || v->is_null()) return std::string("-");
+                return v->is_number() ? format_value(v->as_number()) : v->as_string();
+            };
+            const double mb = x.find("size_mb")->number_or_none().value_or(0);
+            line(g("locator").c_str(), format_value(mb / 1024.0) + " GiB " + g("type") + "  " + g("speed_mts") +
+                                           " MT/s (running " + g("configured_mts") + ")  " + g("manufacturer") + " " +
+                                           g("part_number"));
+        }
+    } else {
+        line("Modules", s("smbios.note"));
+    }
+
+    std::cout << "\nGPU\n";
+    if (const auto* g = d.at_path("gpus"); g && g->is_array() && !g->as_array().empty())
+        for (const auto& x : g->as_array())
+            line("", x.find("name")->string_or("-") +
+                         (x.find("driver") && x.find("driver")->is_string() ? "  [" + x.find("driver")->as_string() + "]" : ""));
+    else
+        line("", "-");
+
+    std::cout << "\nStorage\n";
+    if (const auto* st = d.at_path("storage"); st && st->is_array() && !st->as_array().empty())
+        for (const auto& x : st->as_array()) {
+            const auto* sz = x.find("size_bytes");
+            line("", x.find("model")->string_or("-") + "  " +
+                         (sz && sz->is_number() ? format_value(sz->as_number() / 1e9) + " GB" : "?") + "  " +
+                         x.find("kind")->string_or("") + " / " + x.find("bus")->string_or(""));
+        }
+    else
+        line("", "-");
+    std::cout << "\nnot read: voltages, memory timings (SPD), CPU codename - these need a kernel driver\n";
+    return 0;
+}
+
 int cmd_sensors() {
     auto probe = platform::open_power_sensor("auto");
     for (const auto& n : probe.notes) std::cout << "power: " << n << "\n";
@@ -336,6 +463,7 @@ int main(int argc, char** argv) {
         if (cmd == "list") return cmd_list();
         if (cmd == "info") return cmd_info(a);
         if (cmd == "sensors") return cmd_sensors();
+        if (cmd == "hwinfo") return cmd_hwinfo(a);
         if (cmd == "compare") return cmd_compare(a);
         if (cmd == "validate") return cmd_validate(a);
         if (cmd == "version" || cmd == "--version" || cmd == "-V") {

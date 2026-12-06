@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -27,6 +28,7 @@ const char* to_string(Category c) {
         case Category::performance: return "performance";
         case Category::efficiency: return "efficiency";
         case Category::responsiveness: return "responsiveness";
+        case Category::stress: return "stress";
     }
     return "?";
 }
@@ -37,6 +39,7 @@ std::optional<Category> category_from_string(const std::string& s) {
     if (s == "performance" || s == "perf") return Category::performance;
     if (s == "efficiency" || s == "eff") return Category::efficiency;
     if (s == "responsiveness" || s == "resp") return Category::responsiveness;
+    if (s == "stress") return Category::stress;
     return std::nullopt;
 }
 
@@ -48,6 +51,8 @@ const std::vector<Profile>& profiles() {
         {"quick",              150,  5,  300,   5,   15,   30,  1.0, 128, 1000, 128},
         {"standard",           300,  7, 1000,  10,   60,  120,  3.0, 256, 2000, 512},
         {"full",               500, 11, 3000,  20,  180,  600,  5.0, 512, 5000, 1024},
+        // High load for hardware changes: sustained_s is the stress length (--minutes).
+        {"stress",             300,  5,    0,  10,    0,  600,  0.0, 256,    0,    0},
     };
     return p;
 }
@@ -585,6 +590,193 @@ TestResult eff_work_per_joule(Context& ctx) {
     return r;
 }
 
+
+// ================================================================ stress
+// Mixed all-core load (integer + floating point + memory traffic) for minutes,
+// with a correctness check: unstable overclocks, undervolts or memory give
+// wrong answers before they crash. A probe thread measures wake-up latency.
+const SharedRuns::Stress& run_stress(Context& ctx) {
+    if (ctx.shared.stress) return *ctx.shared.stress;
+    const double len = ctx.profile.sustained_s;
+    log(ctx, "  stress: mixed all-core load for " + std::to_string(static_cast<int>(len)) +
+                 " s (integer + floating point + memory, results verified)");
+
+    // Golden answers, computed once before the load starts.
+    const std::uint64_t kVerifyIters = 200000;
+    const std::uint64_t golden_int = int_kernel(kVerifyIters, 0xC0FFEE);
+    auto mat_checksum = [] {
+        Matrices m;
+        matmul(m, 3);
+        double s = 0;
+        for (double x : m.c) s += x;
+        return s;
+    };
+    const double golden_fp = mat_checksum();
+
+    const auto chunk = calibrate([](std::uint64_t n) { sink(int_kernel(n, 5)); }, 0.004);
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> units{0}, checks{0}, errors{0};
+    std::vector<std::thread> ts;
+    SharedRuns::Stress st;
+
+    Telemetry tel(ctx.sensor, 1.0);
+    tel.start();
+    for (unsigned t = 0; t < ctx.threads; ++t)
+        ts.emplace_back([&, t] {
+            Matrices m;
+            std::vector<char> a(8 << 20, static_cast<char>(t)), b(8 << 20);
+            std::uint64_t acc = 0, loop = 0;
+            while (!stop.load(std::memory_order_relaxed)) {
+                acc += int_kernel(chunk, t + 3);
+                matmul(m, 2);
+                std::memcpy(b.data(), a.data(), a.size());
+                acc += static_cast<std::uint64_t>(b[loop % b.size()]);
+                if (++loop % 16 == 0) {
+                    const bool ok_int = int_kernel(kVerifyIters, 0xC0FFEE) == golden_int;
+                    const double fp = mat_checksum();
+                    const bool ok_fp = std::memcmp(&fp, &golden_fp, sizeof fp) == 0;
+                    checks.fetch_add(2, std::memory_order_relaxed);
+                    if (!ok_int) errors.fetch_add(1, std::memory_order_relaxed);
+                    if (!ok_fp) errors.fetch_add(1, std::memory_order_relaxed);
+                }
+                units.fetch_add(1, std::memory_order_relaxed);
+            }
+            sink(acc + static_cast<std::uint64_t>(m.c[1]));
+        });
+
+    std::mutex lat_m;
+    std::vector<double> lat_window;
+    std::thread probe([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            auto t0 = Clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const double us = seconds_since(t0) * 1e6;
+            std::lock_guard lk(lat_m);
+            lat_window.push_back(us);
+        }
+    });
+
+    auto t0 = Clock::now();
+    auto last_t = t0;
+    std::uint64_t last_units = 0;
+    auto next = t0 + std::chrono::seconds(1);
+    while (seconds_since(t0) < len) {
+        std::this_thread::sleep_until(next);
+        next += std::chrono::seconds(1);
+        const auto now = Clock::now();
+        const std::uint64_t u = units.load(std::memory_order_relaxed);
+        st.throughput.push_back(static_cast<double>(u - last_units) /
+                                std::chrono::duration<double>(now - last_t).count());
+        last_units = u;
+        last_t = now;
+        std::vector<double> w;
+        {
+            std::lock_guard lk(lat_m);
+            w.swap(lat_window);
+        }
+        if (!w.empty()) {
+            st.latency_p99.push_back(percentile(w, 0.99));
+            st.latency_all.insert(st.latency_all.end(), w.begin(), w.end());
+        }
+        const int done = static_cast<int>(seconds_since(t0));
+        if (done > 0 && done % 60 == 0)
+            log(ctx, "    " + std::to_string(done / 60) + " min, " + std::to_string(errors.load()) + " errors");
+    }
+    stop = true;
+    for (auto& t : ts) t.join();
+    probe.join();
+    st.telemetry = tel.stop();
+    st.checks = checks.load();
+    st.errors = errors.load();
+    st.total_units = static_cast<double>(units.load());
+    ctx.shared.stress = std::move(st);
+    return *ctx.shared.stress;
+}
+
+std::optional<double> tail_mean(const std::vector<double>& v) {
+    if (v.empty()) return std::nullopt;
+    return slice_mean(v, 0.75, 1.0);
+}
+
+TestResult stress_retention(Context& ctx) {
+    TestResult r;
+    const auto& s = run_stress(ctx);
+    if (s.throughput.size() < 3) return skipped("stress run too short (use --minutes 1 or more)");
+    // Skip the first second: threads are still allocating and touching buffers.
+    const std::vector<double> body(s.throughput.begin() + 1, s.throughput.end());
+    const double first = slice_mean(body, 0.0, 0.10);
+    const double last = slice_mean(s.throughput, 0.75, 1.0);
+    r.samples = s.throughput;
+    r.value = first > 0 ? 100.0 * last / first : 0.0;
+    r.value_stat = "derived";
+    // First second at which the 3-second moving average drops below 95 % of the start.
+    std::optional<double> throttle_at;
+    for (std::size_t i = 2; i < s.throughput.size(); ++i) {
+        const double avg = (s.throughput[i] + s.throughput[i - 1] + s.throughput[i - 2]) / 3.0;
+        if (avg < 0.95 * first) {
+            throttle_at = static_cast<double>(i + 1);
+            break;
+        }
+    }
+    const auto& t = s.telemetry;
+    r.extra["threads"] = ctx.threads;
+    r.extra["duration_s"] = t.duration_s;
+    r.extra["start_units_per_s"] = first;
+    r.extra["steady_units_per_s"] = last;
+    r.extra["throttle_after_s"] = throttle_at;
+    r.extra["steady_freq_mhz"] = tail_mean(t.freq_mhz);
+    r.extra["steady_temp_c"] = tail_mean(t.temp_c);
+    r.extra["max_temp_c"] = t.max_temp();
+    r.extra["steady_power_w"] = tail_mean(t.power_w);
+    r.extra["avg_power_w"] = t.avg_power_w;
+    r.extra["note"] = "1 unit = integer chunk + 64x64 matmul x2 + 8 MiB memcpy per thread";
+    r.telemetry = t;
+    r.include_traces = true;
+    return r;
+}
+
+TestResult stress_errors(Context& ctx) {
+    TestResult r;
+    const auto& s = run_stress(ctx);
+    if (s.checks == 0) return skipped("no verification finished (run longer)");
+    r.samples = {static_cast<double>(s.errors)};
+    r.value = static_cast<double>(s.errors);
+    r.value_stat = "derived";
+    r.extra["checks"] = s.checks;
+    r.extra["verdict"] = s.errors == 0 ? "stable" : "UNSTABLE: wrong results under load";
+    if (s.errors) r.message = "wrong results under load: check overclock, undervolt (Curve Optimizer), memory (EXPO/XMP) or cooling";
+    return r;
+}
+
+TestResult stress_latency(Context& ctx) {
+    TestResult r;
+    const auto& s = run_stress(ctx);
+    if (s.latency_all.empty()) return skipped("no latency samples");
+    const Summary all = summarize(s.latency_all);
+    r.samples = s.latency_p99;
+    r.value = all.p99;
+    r.value_stat = "p99";
+    r.extra["sleeps"] = all.n;
+    r.extra["p50_us"] = all.median;
+    r.extra["max_us"] = all.max;
+    r.extra["note"] = "samples are per-second p99; value is p99 over the whole stress run";
+    return r;
+}
+
+TestResult stress_work_per_joule(Context& ctx) {
+    TestResult r;
+    const auto& s = run_stress(ctx);
+    if (!s.telemetry.energy_j || *s.telemetry.energy_j <= 0) return skipped("power sensor gave no readings");
+    const auto& pw = s.telemetry.power_w;
+    const std::size_t n = std::min(pw.size(), s.throughput.size());
+    for (std::size_t i = 0; i < n; ++i)
+        if (pw[i] > 0) r.samples.push_back(s.throughput[i] / pw[i]);
+    r.value = s.total_units / *s.telemetry.energy_j;
+    r.value_stat = "derived";
+    r.extra["energy_j"] = s.telemetry.energy_j;
+    return r;
+}
+
 }  // namespace
 
 // ================================================================ registry
@@ -636,6 +828,16 @@ const std::vector<TestDef>& all_tests() {
         {"eff.work_per_joule", C::efficiency, "Work per joule under load", "Mops/J", D::higher_is_better, 100,
          true, "Integer work done per joule during the sustained load (needs a power sensor).",
          eff_work_per_joule},
+        {"stress.retention", C::stress, "Mixed stress: throughput retention", "%", D::higher_is_better, 95, false,
+         "Throughput at the end of the stress run vs. its start; also throttle time, steady clock, temperature, power.",
+         stress_retention, true},
+        {"stress.errors", C::stress, "Mixed stress: wrong results", "errors", D::lower_is_better, 1, false,
+         "Verified calculations during the load; anything above 0 means the hardware is not stable.",
+         stress_errors, true},
+        {"stress.latency_p99", C::stress, "Wake-up latency during stress (p99)", "us", D::lower_is_better, 3000,
+         false, "1 ms sleeps measured all through the stress run.", stress_latency, true},
+        {"stress.work_per_joule", C::stress, "Stress work per joule", "units/J", D::higher_is_better, 10, true,
+         "Stress work units per joule (needs a power sensor).", stress_work_per_joule, true},
     };
     return tests;
 }

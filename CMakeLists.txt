@@ -60,6 +60,7 @@ add_library(tenbin_core STATIC
     src/core/json.cpp
     src/core/stats.cpp
     src/core/platform_common.cpp
+    src/core/hwinfo.cpp
     src/core/telemetry.cpp
     src/core/benchmarks.cpp
     src/core/scoring.cpp
@@ -106,5 +107,10 @@ if(TENBIN_BUILD_TESTS)
     add_test(NAME cli_smoke_validate COMMAND tenbin validate ${_smoke})
     set_tests_properties(cli_smoke_validate PROPERTIES DEPENDS cli_smoke_run)
     add_test(NAME cli_compare COMMAND tenbin compare ${_smoke} ${_smoke})
+    set(_stress ${CMAKE_BINARY_DIR}/stress-result.json)
+    add_test(NAME cli_stress_run
+        COMMAND tenbin run --profile stress --minutes 0.1 --no-settle --out ${_stress} --label ctest-stress)
+    add_test(NAME cli_stress_validate COMMAND tenbin validate ${_stress})
+    set_tests_properties(cli_stress_validate PROPERTIES DEPENDS cli_stress_run)
     set_tests_properties(cli_compare PROPERTIES DEPENDS cli_smoke_run)
 endif()

@@ -8,6 +8,9 @@
 - 전원 모드 기록: Linux platform_profile/EPP/governor, Windows 전원 계획 + 전원 모드 슬라이더
 - 업데이트 표시(`update_marker`), 하드웨어 지문(`fingerprint`)
 - GitHub Actions: Linux GCC/Clang, Windows MSVC/clang-cl 빌드·테스트·스모크 실행·스키마 검사
+- `stress` 프로필: 혼합 고부하 + 계산 검증 + 스로틀·안정 상태 기록 (하드웨어 변경용)
+- `tenbin hwinfo`: CPU-Z식 하드웨어 상세 (CPUID, SMBIOS 메모리 모듈, 보드·BIOS, GPU, 저장장치)
+- `compare` 비교 종류 자동 판별 (OS / 하드웨어 변경 / 업데이트 / 전원 모드 / 혼합)
 
 ## Phase 2 — 이력 저장과 보고서
 - SQLite 결과 저장소 (`tenbin db import/list`), 같은 PC의 여러 OS·날짜 결과를 한곳에

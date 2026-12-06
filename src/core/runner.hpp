@@ -25,6 +25,7 @@ struct RunOptions {
     unsigned threads = 0;                    // 0 = all logical CPUs
     bool settle = true;
     double cooldown_s = -1;                  // < 0 = profile default
+    double minutes = 0;                      // stress length; 0 = profile default
     std::string command_line;
 };
 

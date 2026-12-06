@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -14,7 +15,8 @@
 
 namespace tenbin {
 
-enum class Category { performance, efficiency, responsiveness };
+// stress: hardware-under-load results; reported but not part of the three scores.
+enum class Category { performance, efficiency, responsiveness, stress };
 enum class Direction { higher_is_better, lower_is_better };
 
 const char* to_string(Category c);
@@ -48,6 +50,15 @@ struct SharedRuns {   // results some tests share instead of re-measuring
         TelemetryResult telemetry;
     };
     std::optional<Sustained> sustained;
+    struct Stress {
+        std::vector<double> throughput;     // work units per second, one per second
+        std::vector<double> latency_p99;    // 1 ms sleep p99 per second, us
+        std::vector<double> latency_all;    // every sleep latency, us (not saved)
+        std::uint64_t checks = 0, errors = 0;
+        double total_units = 0;
+        TelemetryResult telemetry;
+    };
+    std::optional<Stress> stress;
 };
 
 struct Context {
@@ -81,6 +92,7 @@ struct TestDef {
     bool needs_power = false;  // skipped without a power sensor
     std::string description;
     std::function<TestResult(Context&)> run;
+    bool stress = false;       // only in the "stress" profile
 };
 
 const std::vector<TestDef>& all_tests();

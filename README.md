@@ -23,8 +23,9 @@ Hiyori OS(Fedora Kinoite/KDE), Kokage OS(Debian 13/LXQt), Windows 10/11을 한 P
 tenbin run      벤치마크 실행 → JSON 결과 파일
 tenbin list     테스트·프로필 목록
 tenbin info     OS / 하드웨어 / 전원 모드 / 센서 요약
+tenbin hwinfo   CPU-Z처럼 하드웨어 상세 (CPU·캐시·명령어, 메모리 모듈, 보드·BIOS, GPU, 저장장치)
 tenbin sensors  전력·온도·클럭 센서 실시간 확인
-tenbin compare  두 결과 비교 (업데이트 전후, 전원 모드별, OS끼리)
+tenbin compare  두 결과 비교 — OS끼리 / 하드웨어 변경 / 업데이트 전후 / 전원 모드를 자동으로 구분
 tenbin validate 결과 파일 형식 검사
 ```
 
@@ -49,7 +50,37 @@ tenbin run --power-mode-label "성능" --out perf.json
 tenbin compare saver.json perf.json
 ```
 
-프로필: `smoke`(CI용, 수 초) · `quick`(~2분) · `standard`(기본, ~8분) · `full`(~25분, 지속 부하 10분)
+프로필: `smoke`(CI용, 수 초) · `quick`(~2분) · `standard`(기본, ~8분) · `full`(~25분, 지속 부하 10분) · `stress`(고부하, 기본 10분)
+
+### 고부하 스트레스 — 하드웨어를 바꿨을 때
+
+쿨러·메모리·BIOS를 바꾸거나 PBO/커브 옵티마이저/EXPO를 만졌을 때 씁니다.
+
+```bash
+tenbin run --profile stress --label "기본 쿨러" --out cooler-old.json     # 기본 10분, --minutes 로 조절
+#   ... 쿨러 교체 ...
+tenbin run --profile stress --label "새 쿨러" --out cooler-new.json
+tenbin compare cooler-old.json cooler-new.json
+```
+
+- 정수 + 실수 + 메모리 복사를 모든 스레드에 섞어 계속 돌립니다.
+- **계산 검증**: 부하 중에 정답을 아는 계산을 계속 다시 해서 틀린 답이 나오면 셉니다. 0이 아니면 오버클럭·언더볼트·메모리 설정이 불안정하다는 뜻입니다.
+- **유지율, 스로틀 시작 시점, 안정 상태 클럭·온도·전력, 부하 중 반응 지연(p99)** 을 기록합니다.
+- 스트레스 결과는 세 점수에 섞지 않고 따로 보여 줍니다.
+
+`compare`는 두 결과에서 무엇이 바뀌었는지 보고 비교 종류를 스스로 정합니다
+(예: "hardware change, same OS · changed BIOS: 3.10 → 3.16 · changed memory: 2 x 8 GiB DDR5-5600 → 2 x 16 GiB DDR5-6000").
+하드웨어와 OS가 동시에 바뀌었으면 원인을 가를 수 없다고 경고합니다.
+
+### 하드웨어 정보 (`tenbin hwinfo`)
+
+CPU 이름·패밀리/모델/스테핑·마이크로코드, 코어/스레드, 최대 클럭, 캐시 구성(예: L2 8 x 1 MB), 명령어 집합(AVX2, AVX-512, x86-64-v3/v4),
+메인보드·BIOS 버전과 날짜, 메모리 모듈별 용량·종류·정격/실행 속도·제조사·부품 번호, GPU, 저장장치를 보여 줍니다. `--json`으로 그대로 저장할 수도 있고,
+`tenbin run` 결과에도 같은 정보가 `system.hardware.details`로 들어갑니다.
+
+- Windows는 관리자 권한 없이 메모리 모듈까지 읽습니다.
+- Linux는 메모리 모듈(SMBIOS)을 root만 읽을 수 있어 `sudo tenbin hwinfo`가 필요합니다. 나머지는 일반 권한으로 됩니다.
+- 전압, 메모리 타이밍(SPD), CPU 코드네임은 커널 드라이버가 필요해 읽지 않습니다. 시리얼 번호는 일부러 읽지 않습니다.
 
 ### 공정한 비교를 위한 규칙 (요약)
 

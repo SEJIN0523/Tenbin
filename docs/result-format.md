@@ -42,6 +42,7 @@
 | `tags` | 분류용 태그 (`--tag`, 여러 번) — 예: `before-update`, `battery` |
 | `power_mode_label` | 사용자가 붙인 전원 모드 이름 (`--power-mode-label`) |
 | `threads` | 다중 스레드 테스트에 쓴 스레드 수 |
+| `stress_s` | stress 프로필의 부하 시간(초), 다른 프로필은 null |
 | `work_dir` | 파일 시스템 테스트 위치 |
 | `command_line` | 실행한 명령 |
 
@@ -54,6 +55,11 @@
 - `hardware`: `cpu`(model, vendor, logical/physical cores), `memory_bytes`, 메인보드/제품명, BIOS 버전,
   **`fingerprint`** — CPU 이름 + 논리 코어 수 + 보드 + 제품명의 해시. Linux와 Windows에서 같은 값이 나오도록
   같은 SMBIOS 정보를 씁니다. 지문이 다르면 `compare`가 "공정한 비교 아님" 경고를 냅니다.
+- `hardware.details`: `tenbin hwinfo`와 같은 상세 정보 — `cpu`(name, vendor, family, model_id, stepping, signature,
+  cores, threads, max_mhz, current_mhz, microcode, socket, caches[], features[], isa_level), `bios`, `system`, `board`,
+  `memory`(total_bytes, modules[] — locator, size_mb, type, speed_mts, configured_mts, manufacturer, part_number —
+  slots_total, slots_used, summary), `gpus[]`(name, vendor_id, device_id, driver), `storage[]`(model, size_bytes, kind, bus),
+  `smbios`(available, note). 시리얼 번호는 없습니다. `compare`는 이 값으로 바뀐 부품을 찾습니다(GPU는 PCI ID, 저장장치는 용량 기준).
 - `power`: `source`(ac/battery/unknown), `has_battery`, `battery_percent`,
   `mode.name`(power-saver/balanced/performance/unknown) + `mode.details`(Linux: platform_profile, EPP, governor,
   amd_pstate, boost / Windows: 전원 계획 GUID·이름, 전원 모드 오버레이 GUID).
@@ -73,7 +79,7 @@
 ```jsonc
 {
   "id": "resp.wake_under_load",
-  "category": "responsiveness",        // performance | efficiency | responsiveness
+  "category": "responsiveness",        // performance | efficiency | responsiveness | stress
   "title": "1 ms sleep under full load (p95)",
   "unit": "us",
   "direction": "lower_is_better",      // higher_is_better | lower_is_better
@@ -82,7 +88,7 @@
   "skip_reason": "no_power_sensor",    // 전력 센서가 없어 건너뛴 경우에만
   "message": null,                     // skipped/failed 이유
   "value": 1098.05,                    // 대표값
-  "value_stat": "p95",                 // 대표값이 어떤 통계인지: median | mean | p95 | derived
+  "value_stat": "p95",                 // 대표값이 어떤 통계인지: median | mean | p95 | p99 | derived
   "score": 1821,
   "stats": { "n": 300, "min": …, "max": …, "mean": …, "median": …, "stddev": …,
              "cv": …, "p05": …, "p95": …, "p99": … },
@@ -139,6 +145,15 @@
 | eff.idle_power | 효율 | W | ↓ | 10 (센서 필요) |
 | eff.sustained_retention | 효율 | % | ↑ | 95 |
 | eff.work_per_joule | 효율 | Mops/J | ↑ | 100 (센서 필요) |
+
+stress 프로필 전용 (점수에 들어가지 않음):
+
+| id | 단위 | 방향 | 내용 |
+|---|---|---|---|
+| stress.retention | % | ↑ | 끝 25 % 처리량 / 시작 10 % 처리량. extra에 throttle_after_s, steady_freq_mhz, steady_temp_c, max_temp_c, steady_power_w |
+| stress.errors | errors | ↓ | 부하 중 검증 계산이 틀린 횟수. 0이어야 정상 |
+| stress.latency_p99 | µs | ↓ | 부하 내내 잰 1 ms 대기의 p99 |
+| stress.work_per_joule | units/J | ↑ | 줄당 작업량 (센서 필요) |
 
 기준값은 v1의 임시 고정값입니다. 실제 사용 PC(Ryzen 8600G 등)에서 모은 결과로 scoring v2에서 다시 맞출 예정입니다.
 기준값이 바뀌어도 원시 샘플이 남아 있으므로 예전 결과를 다시 채점할 수 있습니다.

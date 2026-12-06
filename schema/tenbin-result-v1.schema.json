@@ -30,7 +30,8 @@
         "started_at": { "type": "string", "format": "date-time" },
         "finished_at": { "type": ["string", "null"], "format": "date-time" },
         "duration_s": { "type": ["number", "null"], "minimum": 0 },
-        "profile": { "enum": ["smoke", "quick", "standard", "full"] },
+        "profile": { "enum": ["smoke", "quick", "standard", "full", "stress"] },
+        "stress_s": { "type": ["number", "null"] },
         "label": { "type": ["string", "null"] },
         "tags": { "type": "array", "items": { "type": "string" } },
         "power_mode_label": { "type": ["string", "null"] },
@@ -167,8 +168,8 @@
       "required": ["id", "category", "title", "unit", "direction", "reference", "status", "message", "value",
                    "value_stat", "score", "stats", "samples", "duration_s", "energy_j", "avg_power_w", "extra"],
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-z]+(\\.[a-z_]+)+$" },
-        "category": { "enum": ["performance", "efficiency", "responsiveness"] },
+        "id": { "type": "string", "pattern": "^[a-z]+(\\.[a-z0-9_]+)+$" },
+        "category": { "enum": ["performance", "efficiency", "responsiveness", "stress"] },
         "title": { "type": "string" },
         "unit": { "type": "string" },
         "direction": { "enum": ["higher_is_better", "lower_is_better"] },
@@ -177,7 +178,7 @@
         "skip_reason": { "type": "string" },
         "message": { "$ref": "#/$defs/nstring" },
         "value": { "$ref": "#/$defs/nnumber" },
-        "value_stat": { "enum": ["median", "mean", "p95", "derived", null] },
+        "value_stat": { "enum": ["median", "mean", "p95", "p99", "derived", null] },
         "score": { "$ref": "#/$defs/nnumber" },
         "stats": {
           "oneOf": [

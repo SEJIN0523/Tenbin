@@ -127,7 +127,7 @@ std::vector<std::string> validate_result(const json::Value& doc) {
         for (const char* k : {"category", "title", "unit", "direction", "status"})
             if (!is(t.find(k), T::String)) e.push_back(w + "." + k + " missing");
         const std::string cat = t.find("category") ? t.find("category")->string_or("") : "";
-        if (cat != "performance" && cat != "efficiency" && cat != "responsiveness")
+        if (cat != "performance" && cat != "efficiency" && cat != "responsiveness" && cat != "stress")
             e.push_back(w + ".category invalid");
         const std::string dir = t.find("direction") ? t.find("direction")->string_or("") : "";
         if (dir != "higher_is_better" && dir != "lower_is_better") e.push_back(w + ".direction invalid");
@@ -186,12 +186,116 @@ std::string run_title(const json::Value& d) {
     return t;
 }
 
+std::string joined_names(const json::Value& d, const char* path, const char* key) {
+    const auto* v = d.at_path(path);
+    if (!v || !v->is_array()) return "-";
+    std::string out;
+    for (const auto& x : v->as_array()) {
+        const auto* n = x.find(key);
+        if (n && n->is_string()) out += (out.empty() ? "" : ", ") + n->as_string();
+    }
+    return out.empty() ? "-" : out;
+}
+
+std::string memory_desc(const json::Value& d) {
+    std::string s = str_at(d, "system.hardware.details.memory.summary");
+    if (s != "-") return s;
+    const auto b = num_at(d, "system.hardware.memory_bytes");
+    if (!b) return "-";
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.0f GiB", *b / 1073741824.0);
+    return buf;
+}
+
+struct Change {
+    std::string what, from, to;
+};
+
+// What differs between two runs, so compare can say what kind of comparison it is.
+struct Diff {
+    std::vector<Change> hardware;
+    bool os_family = false, os_update = false, power_mode = false;
+    std::string kind;   // os | hardware | update | power-mode | mixed | repeat
+};
+
+Diff diff_runs(const json::Value& a, const json::Value& b) {
+    Diff d;
+    auto check = [&](const char* what, const std::string& x, const std::string& y) {
+        if (x != y && !(x == "-" && y == "-")) d.hardware.push_back({what, x, y});
+    };
+    check("CPU", str_at(a, "system.hardware.cpu.model"), str_at(b, "system.hardware.cpu.model"));
+    check("threads", str_at(a, "system.hardware.cpu.logical_cores"), str_at(b, "system.hardware.cpu.logical_cores"));
+    check("board", str_at(a, "system.hardware.board_name"), str_at(b, "system.hardware.board_name"));
+    check("BIOS", str_at(a, "system.hardware.bios_version"), str_at(b, "system.hardware.bios_version"));
+    // Names differ between OSes (pci.ids vs Windows drivers), so compare stable keys
+    // and only show the names.
+    const bool sa = str_at(a, "system.hardware.details.memory.summary") != "-";
+    const bool sb = str_at(b, "system.hardware.details.memory.summary") != "-";
+    const auto ma = num_at(a, "system.hardware.memory_bytes"), mb = num_at(b, "system.hardware.memory_bytes");
+    if (sa && sb) check("memory", memory_desc(a), memory_desc(b));
+    else if (ma && mb && std::fabs(*ma - *mb) / std::max(*ma, *mb) >= 0.10)
+        d.hardware.push_back({"memory", memory_desc(a), memory_desc(b)});
+    auto keys = [](const json::Value& doc, const char* path, bool sizes) {
+        std::vector<std::string> k;
+        if (const auto* v = doc.at_path(path); v && v->is_array())
+            for (const auto& x : v->as_array()) {
+                if (sizes) {
+                    const auto* s = x.find("size_bytes");
+                    if (s && s->is_number() && s->as_number() >= 16e9)   // ignore tiny / virtual disks
+                        k.push_back(std::to_string(static_cast<long long>(std::llround(s->as_number() / 1e10))));
+                } else {
+                    const auto* ven = x.find("vendor_id");
+                    const auto* dev = x.find("device_id");
+                    if (ven && dev && ven->is_string() && dev->is_string())
+                        k.push_back(ven->as_string() + ":" + dev->as_string());
+                }
+            }
+        std::sort(k.begin(), k.end());
+        return k;
+    };
+    const auto ga = keys(a, "system.hardware.details.gpus", false), gb = keys(b, "system.hardware.details.gpus", false);
+    if (!ga.empty() && !gb.empty() && ga != gb)
+        d.hardware.push_back({"GPU", joined_names(a, "system.hardware.details.gpus", "name"),
+                              joined_names(b, "system.hardware.details.gpus", "name")});
+    const auto da = keys(a, "system.hardware.details.storage", true),
+               db = keys(b, "system.hardware.details.storage", true);
+    if (!da.empty() && !db.empty() && da != db)
+        d.hardware.push_back({"storage", joined_names(a, "system.hardware.details.storage", "model"),
+                              joined_names(b, "system.hardware.details.storage", "model")});
+    d.os_family = str_at(a, "system.os.family") != str_at(b, "system.os.family") ||
+                  str_at(a, "system.os.id") != str_at(b, "system.os.id") ||
+                  str_at(a, "system.os.variant") != str_at(b, "system.os.variant");
+    d.os_update = !d.os_family && str_at(a, "system.os.update_marker") != str_at(b, "system.os.update_marker");
+    d.power_mode = str_at(a, "system.power.mode.name") != str_at(b, "system.power.mode.name") ||
+                   str_at(a, "run.power_mode_label") != str_at(b, "run.power_mode_label");
+    const bool hw = !d.hardware.empty();
+    const bool os = d.os_family || d.os_update;
+    d.kind = hw && os ? "mixed" : hw ? "hardware" : d.os_family ? "os" : d.os_update ? "update"
+           : d.power_mode ? "power-mode" : "repeat";
+    return d;
+}
+
+const char* kind_text(const std::string& k) {
+    if (k == "os") return "OS vs OS on the same hardware";
+    if (k == "hardware") return "hardware change, same OS";
+    if (k == "update") return "same OS before / after an update";
+    if (k == "power-mode") return "power modes on the same OS and hardware";
+    if (k == "mixed") return "hardware AND OS changed";
+    return "repeat run (nothing changed)";
+}
+
 }  // namespace
 
 std::string compare_results(const json::Value& a, const json::Value& b, const CompareOptions& opt) {
     std::vector<std::string> warnings;
-    if (str_at(a, "system.hardware.fingerprint") != str_at(b, "system.hardware.fingerprint"))
-        warnings.push_back("different hardware fingerprint: results are not a fair OS comparison");
+    const Diff diff = diff_runs(a, b);
+    if (diff.kind == "mixed")
+        warnings.push_back("both hardware and OS changed: differences cannot be pinned on either");
+    if (diff.kind == "hardware" && diff.power_mode)
+        warnings.push_back("the power mode changed too");
+    if (diff.kind == "os" && diff.power_mode)
+        warnings.push_back("power modes differ between the two OSes (" + str_at(a, "system.power.mode.name") + " vs " +
+                           str_at(b, "system.power.mode.name") + ")");
     if (str_at(a, "run.profile") != str_at(b, "run.profile"))
         warnings.push_back("different profiles (" + str_at(a, "run.profile") + " vs " + str_at(b, "run.profile") + ")");
     if (str_at(a, "system.power.source") != str_at(b, "system.power.source"))
@@ -271,6 +375,16 @@ std::string compare_results(const json::Value& a, const json::Value& b, const Co
         other["title"] = run_title(b);
         o["base"] = base;
         o["other"] = other;
+        o["kind"] = diff.kind;
+        json::Value ch = json::Value::array();
+        for (const auto& c : diff.hardware) {
+            json::Value x = json::Value::object();
+            x["what"] = c.what;
+            x["base"] = c.from;
+            x["other"] = c.to;
+            ch.push_back(x);
+        }
+        o["hardware_changes"] = ch;
         json::Value w = json::Value::array();
         for (const auto& s : warnings) w.push_back(s);
         o["warnings"] = w;
@@ -307,6 +421,9 @@ std::string compare_results(const json::Value& a, const json::Value& b, const Co
         << str_at(a, "system.power.source") << "  |  " << str_at(a, "run.started_at") << "\n";
     out << "B (other): " << run_title(b) << "  |  power: " << str_at(b, "system.power.mode.name") << " / "
         << str_at(b, "system.power.source") << "  |  " << str_at(b, "run.started_at") << "\n\n";
+    out << "comparison: " << kind_text(diff.kind) << "\n";
+    for (const auto& c : diff.hardware) out << "  changed " << c.what << ": " << c.from << "  ->  " << c.to << "\n";
+    out << "\n";
     for (const auto& w : warnings) out << "warning: " << w << "\n";
     if (!warnings.empty()) out << "\n";
 

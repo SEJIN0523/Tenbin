@@ -23,6 +23,22 @@ json::Value power_mode();      // normalized name + raw OS details
 // x86 CPUID brand string, trimmed; empty on other architectures.
 std::string cpuid_brand();
 
+// CPU-Z style detail: CPU identity, caches, instruction sets, memory modules,
+// board / BIOS, GPUs and drives. Implemented in hwinfo.cpp on top of the
+// per-OS hooks below. Serial numbers are never read.
+json::Value hardware_details();
+// Decodes raw SMBIOS structures: {bios, system, board, processor, modules[], slots}.
+json::Value smbios_to_json(const std::vector<std::uint8_t>& table);
+
+// Per-OS hooks used by hardware_details().
+bool read_smbios(std::vector<std::uint8_t>& table, std::string* note);  // raw SMBIOS structures
+json::Value dmi_fallback();          // board / BIOS without raw SMBIOS (Linux sysfs); null elsewhere
+json::Value cpu_caches();            // [{level, type, size_kb, count}]
+std::optional<double> cpu_max_mhz();
+std::optional<std::string> cpu_microcode();
+json::Value gpu_list();              // [{name, vendor_id, device_id, driver}]
+json::Value storage_list();          // [{model, size_bytes, kind, bus}]
+
 // ------------------------------------------------------------ live sensors
 struct CpuTimes {
     std::uint64_t busy = 0;   // platform units; only ratios are meaningful

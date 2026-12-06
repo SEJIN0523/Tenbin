@@ -156,7 +156,61 @@ static void test_platform() {
     CHECK(platform::now_iso_utc().size() == 20);
 }
 
+static void push_struct(std::vector<std::uint8_t>& t, std::vector<std::uint8_t> formatted,
+                        const std::vector<std::string>& strings) {
+    t.insert(t.end(), formatted.begin(), formatted.end());
+    for (const auto& s : strings) {
+        t.insert(t.end(), s.begin(), s.end());
+        t.push_back(0);
+    }
+    if (strings.empty()) t.push_back(0);
+    t.push_back(0);
+}
+
+static void test_smbios() {
+    std::vector<std::uint8_t> t;
+    // Type 0 BIOS: vendor=1 version=2 date=3
+    push_struct(t, {0, 0x12, 0, 0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {"AMI", "3.10", "11/05/2026"});
+    // Type 2 board: vendor=1 product=2 version=3
+    push_struct(t, {2, 0x08, 1, 0, 1, 2, 3, 0}, {"ASRock", "B650M PG Lightning", "To Be Filled By O.E.M."});
+    // Type 17: 16 GiB DDR5, 6000 MT/s rated, 6000 configured, locator=1 bank=2 maker=3 part=4
+    std::vector<std::uint8_t> m(0x28, 0);
+    m[0] = 17; m[1] = 0x28;
+    m[0x0C] = 0x00; m[0x0D] = 0x40;          // 16384 MB
+    m[0x10] = 1; m[0x11] = 2; m[0x12] = 0x22; // DDR5
+    m[0x15] = 0x70; m[0x16] = 0x17;           // 6000
+    m[0x17] = 3; m[0x1A] = 4;
+    m[0x20] = 0x70; m[0x21] = 0x17;           // 6000
+    push_struct(t, m, {"DIMM A2", "P0 CHANNEL A", "G.Skill", "F5-6000J3038F16G"});
+    // Empty slot
+    std::vector<std::uint8_t> e(0x22, 0);
+    e[0] = 17; e[1] = 0x22;
+    push_struct(t, e, {});
+    push_struct(t, {127, 4, 0xFF, 0xFF}, {});
+
+    json::Value j = platform::smbios_to_json(t);
+    CHECK(j.at_path("bios.vendor")->as_string() == "AMI");
+    CHECK(j.at_path("bios.version")->as_string() == "3.10");
+    CHECK(j.at_path("board.name")->as_string() == "B650M PG Lightning");
+    CHECK(j.at_path("board.version")->is_null());  // placeholder text dropped
+    CHECK(j.find("slots")->as_number() == 2);
+    const auto& mods = j.find("modules")->as_array();
+    CHECK(mods.size() == 1);
+    if (!mods.empty()) {
+        CHECK(mods[0].find("size_mb")->as_number() == 16384);
+        CHECK(mods[0].find("type")->as_string() == "DDR5");
+        CHECK(mods[0].find("speed_mts")->as_number() == 6000);
+        CHECK(mods[0].find("configured_mts")->as_number() == 6000);
+        CHECK(mods[0].find("part_number")->as_string() == "F5-6000J3038F16G");
+        CHECK(mods[0].find("locator")->as_string() == "DIMM A2");
+    }
+    // Truncated input must not crash.
+    std::vector<std::uint8_t> cut(t.begin(), t.begin() + 30);
+    platform::smbios_to_json(cut);
+}
+
 int main() {
+    test_smbios();
     test_json_roundtrip();
     test_json_errors();
     test_stats();
