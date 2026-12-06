@@ -29,6 +29,11 @@ tenbin compare  두 결과 비교 — OS끼리 / 하드웨어 변경 / 업데이
 tenbin validate 결과 파일 형식 검사
 ```
 
+### 설치
+
+설치 프로그램 없이 실행 파일 하나를 받아 터미널에서 실행합니다. 받는 곳, Windows·Linux별 첫 실행, 측정 순서, 문제 해결은
+**[docs/install.md](docs/install.md)** 에 정리해 두었습니다.
+
 ### 빠른 사용법
 
 ```bash
