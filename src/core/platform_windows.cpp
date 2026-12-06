@@ -575,16 +575,18 @@ int spawn_path(const std::string& program, const std::vector<std::string>& args,
     for (const auto& a : args) cmd += L" " + quote_arg(a);
     STARTUPINFOW si{};
     si.cb = sizeof si;
+    // A GUI process has no console: hide the child's window and capture its errors too.
+    const bool no_console = GetConsoleWindow() == nullptr;
     if (out_write) {
         si.dwFlags = STARTF_USESTDHANDLES;
         si.hStdOutput = out_write;
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdError = no_console ? out_write : GetStdHandle(STD_ERROR_HANDLE);
         si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     }
     PROCESS_INFORMATION pi{};
     // lpApplicationName = null: the program is searched on PATH (git.exe).
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, out_write ? TRUE : FALSE, 0, nullptr, nullptr, &si,
-                        &pi))
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, out_write ? TRUE : FALSE,
+                        no_console ? CREATE_NO_WINDOW : 0, nullptr, nullptr, &si, &pi))
         return -1;
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;

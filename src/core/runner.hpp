@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,6 +29,11 @@ struct RunOptions {
     double cooldown_s = -1;                  // < 0 = profile default
     double minutes = 0;                      // stress length; 0 = profile default
     std::string command_line;
+    std::string frontend = "cli";
+    std::string noop_exe;                    // program for resp.process_spawn (GUI: the CLI next to it)            // "cli" or "gui" (the GUI draws while measuring)
+    const std::atomic<bool>* cancel = nullptr;   // set to stop after the current test
+    std::function<void(int index, int total, const TestDef& test)> on_test_start;
+    std::function<void(int index, int total, const json::Value& entry)> on_test_done;
 };
 
 // Tests selected by the options, in run order.

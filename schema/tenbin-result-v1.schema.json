@@ -37,7 +37,9 @@
         "power_mode_label": { "type": ["string", "null"] },
         "threads": { "type": "integer", "minimum": 1 },
         "work_dir": { "type": "string" },
-        "command_line": { "type": "string" }
+        "command_line": { "type": "string" },
+        "frontend": { "enum": ["cli", "gui"] },
+        "cancelled": { "type": "boolean" }
       }
     },
     "system": {

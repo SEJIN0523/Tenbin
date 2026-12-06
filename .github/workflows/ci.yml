@@ -113,3 +113,101 @@ jobs:
           path: |
             build/Release/tenbin.exe
             results/*.json
+
+  gui-linux:
+    name: GUI Linux (system Qt 6.4, screenshots)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 (Ubuntu packages) and fonts
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qt6-base-dev qt6-declarative-dev qt6-qpa-plugins \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript \
+            fonts-noto-cjk libgl1-mesa-dev
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ -DTENBIN_BUILD_GUI=ON
+          cmake --build build
+
+      - name: Sample results for the screenshots
+        run: |
+          for i in 1 2 3; do ./build/tenbin run --profile smoke --no-settle --quiet --out results/r$i.json; done
+          python3 tools/ci/make_demo_library.py demo results/r1.json results/r2.json results/r3.json
+
+      - name: Screenshots of every page
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          timeout 300 ./build/tenbin-gui --results-dir demo --screenshots shots
+          ls -la shots
+          test "$(ls shots/*.png | wc -l)" -ge 7
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenbin-gui-screenshots-linux
+          path: shots/
+
+      - name: Upload Linux GUI (uses the Qt 6 already installed with KDE / LXQt)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenbin-gui-linux-x86_64
+          path: |
+            build/tenbin-gui
+            build/tenbin
+
+  gui-windows:
+    name: GUI Windows (Qt 6.8, portable folder)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -T ClangCL -DTENBIN_BUILD_GUI=ON
+          cmake --build build --config Release
+
+      - name: Portable folder (windeployqt)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build\Release\tenbin-gui.exe, build\Release\tenbin.exe dist\
+          windeployqt --release --no-translations --qmldir src\gui\qml dist\tenbin-gui.exe
+
+      - name: Screenshots
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          foreach ($i in 1..3) { .\dist\tenbin.exe run --profile smoke --no-settle --quiet --out "results\r$i.json" }
+          python tools/ci/make_demo_library.py demo results\r1.json results\r2.json results\r3.json
+          $p = Start-Process -FilePath .\dist\tenbin-gui.exe -ArgumentList "--results-dir","demo","--screenshots","shots" -Wait -PassThru
+          Get-ChildItem shots
+          if ((Get-ChildItem shots\*.png).Count -lt 7) { exit 1 }
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenbin-gui-screenshots-windows
+          path: shots/
+
+      - name: Upload portable Windows app
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenbin-gui-windows-x64
+          path: dist/

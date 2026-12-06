@@ -547,11 +547,6 @@ int cmd_recommend(Args& a) {
     return 0;
 }
 
-int git(const std::string& dir, std::vector<std::string> args) {
-    args.insert(args.begin(), {"-C", dir});
-    return platform::run_command("git", args);
-}
-
 int cmd_config(Args& a) {
     Config c = load_config();
     bool changed = false;
@@ -587,101 +582,23 @@ int cmd_sync(Args& a) {
             while (a.more() && a.v[a.i].rfind("--", 0) != 0) imports.push_back(a.next());
         } else throw std::runtime_error("unknown option " + f);
     }
-    std::string ver;
-    if (platform::run_capture("git", {"--version"}, ver) != 0)
-        throw std::runtime_error("git was not found. Install Git (Windows: https://git-scm.com/download/win) "
-                                 "and try again - see docs/sync.md");
-    Config c = load_config();
-
+    auto log = [](const std::string& s) { std::cout << s << std::endl; };
     if (!setup_url.empty()) {
-        if (dir.empty()) dir = (fs::path(platform::data_dir()) / "results").string();
-        dir = fs::absolute(dir).string();
-        if (fs::exists(fs::path(dir) / ".git")) {
-            std::cout << "using existing clone in " << dir << "\n";
-        } else {
-            fs::create_directories(fs::path(dir).parent_path());
-            std::cout << "cloning " << setup_url << " into " << dir << "\n";
-            if (platform::run_command("git", {"clone", setup_url, dir}) != 0)
-                throw std::runtime_error("git clone failed: check the URL and your GitHub login (docs/sync.md)");
-        }
-        c.results_dir = dir;
-        c.remote = setup_url;
-        std::string err;
-        if (!save_config(c, &err)) throw std::runtime_error(err);
-        std::cout << "sync is set up. New results will be saved in " << dir << "\n"
-                  << "run 'tenbin sync' after measuring to upload them.\n";
-        if (fs::exists("tenbin-results") && fs::absolute("tenbin-results") != fs::path(dir))
+        auto r = sync_setup(setup_url, dir, log);
+        if (!r.ok) throw std::runtime_error(r.message);
+        std::cout << r.message << "\nrun 'tenbin sync' after measuring to upload them.\n";
+        if (fs::exists("tenbin-results"))
             std::cout << "tip: older results in ./tenbin-results can be added with "
                          "'tenbin sync --import tenbin-results/*.json'\n";
         return 0;
     }
-    if (c.remote.empty() || !fs::exists(fs::path(results_dir(c)) / ".git"))
-        throw std::runtime_error("sync is not set up yet: tenbin sync --setup https://github.com/USER/tenbin-results.git");
-    const std::string d = results_dir(c);
-
-    int imported = 0;
-    for (const auto& f : imports) {
-        std::string err;
-        auto doc = load_result(f, &err);
-        if (!doc || !validate_result(*doc).empty()) {
-            std::cerr << "skipped " << f << ": not a valid Tenbin result\n";
-            continue;
-        }
-        mask_home(*doc, platform::home_dir());
-        std::string stamp = doc->at_path("run.started_at")->string_or("unknown");
-        stamp.erase(std::remove_if(stamp.begin(), stamp.end(), [](char ch) { return ch == '-' || ch == ':'; }),
-                    stamp.end());
-        std::replace(stamp.begin(), stamp.end(), 'T', '-');
-        const std::string to = result_path(d, *doc, stamp);
-        fs::create_directories(fs::path(to).parent_path());
-        if (fs::exists(to)) continue;
-        if (!save_text(to, doc->dump(), &err)) throw std::runtime_error(err);
-        ++imported;
+    if (!imports.empty()) {
+        const int n = import_results(results_dir(load_config()), imports, log);
+        std::cout << "imported " << n << " result(s)\n";
     }
-    if (!imports.empty()) std::cout << "imported " << imported << " result(s)\n";
-
-    std::cout << "downloading results from other computers...\n";
-    if (git(d, {"pull", "--rebase", "--autostash"}) != 0)
-        std::cerr << "warning: could not download (offline or not logged in?). Continuing with local results.\n";
-
-    if (!fs::exists(fs::path(d) / "runs")) {
-        std::cout << "no results to upload yet\n";
-        return 0;
-    }
-    git(d, {"add", "runs"});
-    std::string status;
-    platform::run_capture("git", {"-C", d, "status", "--porcelain", "--", "runs"}, status);
-    int added = 0;
-    for (std::size_t p = 0; p < status.size(); p = status.find('\n', p) + 1) {
-        if (status.compare(p, 2, "A ") == 0) ++added;
-        if (status.find('\n', p) == std::string::npos) break;
-    }
-    if (status.empty()) {
-        std::cout << "nothing new to upload\n";
-    } else {
-        std::string who;
-        platform::run_capture("git", {"-C", d, "config", "user.email"}, who);
-        std::vector<std::string> args = {"-C", d};
-        if (who.find('@') == std::string::npos)
-            args.insert(args.end(), {"-c", "user.name=Tenbin", "-c", "user.email=tenbin@localhost"});
-        const auto info = platform::os_info();
-        const std::string from = info.find("pretty_name") && info.find("pretty_name")->is_string()
-                                     ? info.find("pretty_name")->as_string()
-                                     : std::string("unknown OS");
-        args.insert(args.end(), {"commit", "-m", "results: " + std::to_string(std::max(added, 1)) + " run(s) from " + from});
-        if (platform::run_command("git", args) != 0) throw std::runtime_error("git commit failed");
-    }
-    if (!push) {
-        std::cout << "--no-push: changes stay local\n";
-    } else if (git(d, {"push"}) != 0) {
-        throw std::runtime_error("upload failed: check your login / token (docs/sync.md). "
-                                 "Results are safe locally; run 'tenbin sync' again later.");
-    } else {
-        std::cout << "done. The report on GitHub updates in about a minute.\n";
-    }
-    std::string newest;
-    if (platform::run_capture("git", {"-C", d, "log", "-1", "--format=%cr"}, newest) == 0 && !newest.empty())
-        std::cout << "last change: " << newest;
+    auto r = sync_now(push, log);
+    if (!r.ok) throw std::runtime_error(r.message);
+    std::cout << r.message << "\n";
     return 0;
 }
 

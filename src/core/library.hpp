@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -64,6 +65,21 @@ std::vector<std::pair<std::string, std::vector<const json::Value*>>> group_by_os
 // Merges repeat runs into one result: each test's value is the median of the
 // runs, stats describe the spread between runs, scores are recomputed.
 json::Value merge_runs(const std::vector<const json::Value*>& runs);
+
+// ------------------------------------------------------------ sync (git)
+using LogFn = std::function<void(const std::string&)>;
+struct SyncOutcome {
+    bool ok = false;
+    int uploaded = 0;          // result files committed in this sync
+    std::string message;       // one line for the user
+};
+bool git_available(std::string* version = nullptr);
+// Clones the results repository (or reuses a clone) and saves the settings.
+SyncOutcome sync_setup(const std::string& url, std::string dir, const LogFn& log);
+// Copies result files into the results folder (home folder masked). Returns how many were new.
+int import_results(const std::string& results_dir, const std::vector<std::string>& files, const LogFn& log);
+// pull --rebase, commit new results, push.
+SyncOutcome sync_now(bool push, const LogFn& log);
 
 // ------------------------------------------------------------ recommendation
 struct Preset {

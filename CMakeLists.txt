@@ -17,7 +17,7 @@ endif()
 
 option(TENBIN_BUILD_TESTS "Build unit tests" ON)
 option(TENBIN_PORTABLE "Static C++ runtime so the binary runs on any target OS install" ON)
-option(TENBIN_BUILD_GUI "Build the Qt 6 GUI (Phase 3, not yet available)" OFF)
+option(TENBIN_BUILD_GUI "Build the Qt Quick GUI (needs Qt 6.4 or newer)" OFF)
 
 # ---------------------------------------------------------------- version info
 set(TENBIN_GIT_COMMIT "unknown")
@@ -91,6 +91,32 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS tenbin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# ---------------------------------------------------------------- GUI (Qt Quick)
+if(TENBIN_BUILD_GUI)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Quick QuickControls2)
+    qt_standard_project_setup()
+    qt_add_executable(tenbin-gui WIN32 src/gui/main.cpp src/gui/backend.cpp src/gui/backend.hpp)
+    set(TENBIN_QML Main Theme Page Card Label2 Chip ScoreBar TButton Segment NavIcon Sparkline ProgressRing
+        ScaleBeam PowerToggle RunPage ResultPage ComparePage RecommendPage HistoryPage HardwarePage)
+    set(TENBIN_QML_FILES "")
+    foreach(name IN LISTS TENBIN_QML)
+        set(f src/gui/qml/${name}.qml)
+        # Keep every file at the module root: qrc:/TenbinUi/<Name>.qml next to its qmldir.
+        set_source_files_properties(${f} PROPERTIES QT_RESOURCE_ALIAS ${name}.qml)
+        list(APPEND TENBIN_QML_FILES ${f})
+    endforeach()
+    set_source_files_properties(src/gui/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+    qt_add_qml_module(tenbin-gui
+        URI TenbinUi
+        VERSION 1.0
+        RESOURCE_PREFIX /
+        QML_FILES ${TENBIN_QML_FILES})
+    target_link_libraries(tenbin-gui PRIVATE tenbin_core Qt6::Quick Qt6::QuickControls2)
+    target_compile_options(tenbin-gui PRIVATE ${TENBIN_WARNINGS})
+    set_target_properties(tenbin-gui PROPERTIES OUTPUT_NAME tenbin-gui)
+    install(TARGETS tenbin-gui RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 
 # ---------------------------------------------------------------- tests
 if(TENBIN_BUILD_TESTS)

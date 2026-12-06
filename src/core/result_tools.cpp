@@ -289,6 +289,9 @@ const char* kind_text(const std::string& k) {
 std::string compare_results(const json::Value& a, const json::Value& b, const CompareOptions& opt) {
     std::vector<std::string> warnings;
     const Diff diff = diff_runs(a, b);
+    if (str_at(a, "run.frontend") != str_at(b, "run.frontend") && str_at(a, "run.frontend") != "-" &&
+        str_at(b, "run.frontend") != "-")
+        warnings.push_back("one run came from the GUI and one from the command line: the GUI adds a little load");
     if (diff.kind == "mixed")
         warnings.push_back("both hardware and OS changed: differences cannot be pinned on either");
     if (diff.kind == "hardware" && diff.power_mode)

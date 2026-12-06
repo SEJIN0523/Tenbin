@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 
@@ -38,7 +39,10 @@ bool save_config(const Config& c, std::string* error) {
     return save_text(config_path(), o.dump(), error);
 }
 
-std::string results_dir(const Config& c) { return c.results_dir.empty() ? std::string("tenbin-results") : c.results_dir; }
+std::string results_dir(const Config& c) {
+    if (const char* env = std::getenv("TENBIN_RESULTS_DIR"); env && *env) return env;   // tests / CI
+    return c.results_dir.empty() ? std::string("tenbin-results") : c.results_dir;
+}
 
 // ================================================================ privacy
 namespace {
@@ -268,6 +272,151 @@ json::Value merge_runs(const std::vector<const json::Value*>& runs) {
     out["tests"] = tests;
     out["scores"] = compute_scores(out["tests"]);
     return out;
+}
+
+// ================================================================ sync
+namespace {
+int git(const std::string& dir, std::vector<std::string> args, const LogFn& log, std::string* out = nullptr) {
+    args.insert(args.begin(), {"-C", dir});
+    std::string o;
+    const int rc = platform::run_capture("git", args, o);
+    if (log && !o.empty()) {
+        std::size_t p = 0;
+        while (p < o.size()) {
+            auto nl = o.find('\n', p);
+            std::string line = o.substr(p, nl == std::string::npos ? std::string::npos : nl - p);
+            if (!line.empty()) log("  " + line);
+            if (nl == std::string::npos) break;
+            p = nl + 1;
+        }
+    }
+    if (out) *out = o;
+    return rc;
+}
+}  // namespace
+
+bool git_available(std::string* version) {
+    std::string v;
+    const bool ok = platform::run_capture("git", {"--version"}, v) == 0;
+    if (version) *version = platform::trim(v);
+    return ok;
+}
+
+SyncOutcome sync_setup(const std::string& url, std::string dir, const LogFn& log) {
+    SyncOutcome r;
+    if (!git_available()) {
+        r.message = "git was not found. Install Git (Windows: https://git-scm.com/download/win) - see docs/sync.md";
+        return r;
+    }
+    if (dir.empty()) dir = (fs::path(platform::data_dir()) / "results").string();
+    dir = fs::absolute(dir).string();
+    std::error_code ec;
+    if (fs::exists(fs::path(dir) / ".git")) {
+        if (log) log("using existing clone in " + dir);
+    } else {
+        fs::create_directories(fs::path(dir).parent_path(), ec);
+        if (log) log("cloning " + url + " into " + dir);
+        std::string o;
+        if (platform::run_capture("git", {"clone", url, dir}, o) != 0) {
+            r.message = "git clone failed: check the URL and your GitHub login (docs/sync.md)";
+            return r;
+        }
+    }
+    Config c = load_config();
+    c.results_dir = dir;
+    c.remote = url;
+    std::string err;
+    if (!save_config(c, &err)) {
+        r.message = err;
+        return r;
+    }
+    r.ok = true;
+    r.message = "sync is set up. New results will be saved in " + dir;
+    return r;
+}
+
+int import_results(const std::string& d, const std::vector<std::string>& files, const LogFn& log) {
+    int imported = 0;
+    for (const auto& f : files) {
+        std::string err;
+        auto doc = load_result(f, &err);
+        if (!doc || !validate_result(*doc).empty()) {
+            if (log) log("skipped " + f + ": not a valid Tenbin result");
+            continue;
+        }
+        mask_home(*doc, platform::home_dir());
+        std::string stamp = str_at(*doc, "run.started_at");
+        stamp.erase(std::remove_if(stamp.begin(), stamp.end(), [](char ch) { return ch == '-' || ch == ':'; }),
+                    stamp.end());
+        std::replace(stamp.begin(), stamp.end(), 'T', '-');
+        if (!stamp.empty() && stamp.back() == 'Z') stamp.pop_back();
+        const std::string to = result_path(d, *doc, stamp);
+        std::error_code ec;
+        fs::create_directories(fs::path(to).parent_path(), ec);
+        if (fs::exists(to)) continue;
+        if (save_text(to, doc->dump(), &err)) ++imported;
+    }
+    return imported;
+}
+
+SyncOutcome sync_now(bool push, const LogFn& log) {
+    SyncOutcome r;
+    Config c = load_config();
+    if (!git_available()) {
+        r.message = "git was not found. Install Git (Windows: https://git-scm.com/download/win) - see docs/sync.md";
+        return r;
+    }
+    const std::string d = results_dir(c);
+    if (c.remote.empty() || !fs::exists(fs::path(d) / ".git")) {
+        r.message = "sync is not set up yet: tenbin sync --setup https://github.com/USER/tenbin-results.git";
+        return r;
+    }
+    if (log) log("downloading results from other computers...");
+    if (git(d, {"pull", "--rebase", "--autostash"}, log) != 0 && log)
+        log("warning: could not download (offline or not logged in?). Continuing with local results.");
+    if (!fs::exists(fs::path(d) / "runs")) {
+        r.ok = true;
+        r.message = "no results to upload yet";
+        return r;
+    }
+    git(d, {"add", "runs"}, nullptr);
+    std::string status;
+    git(d, {"status", "--porcelain", "--", "runs"}, nullptr, &status);
+    for (std::size_t p = 0; p < status.size();) {
+        if (status.compare(p, 2, "A ") == 0) ++r.uploaded;
+        auto nl = status.find('\n', p);
+        if (nl == std::string::npos) break;
+        p = nl + 1;
+    }
+    if (!status.empty()) {
+        std::string who;
+        git(d, {"config", "user.email"}, nullptr, &who);
+        std::vector<std::string> args;
+        if (who.find('@') == std::string::npos)
+            args = {"-c", "user.name=Tenbin", "-c", "user.email=tenbin@localhost"};
+        const auto info = platform::os_info();
+        const std::string from = str_at(info, "pretty_name").empty() ? "unknown OS" : str_at(info, "pretty_name");
+        args.insert(args.end(),
+                    {"commit", "-m", "results: " + std::to_string(std::max(r.uploaded, 1)) + " run(s) from " + from});
+        if (git(d, args, log) != 0) {
+            r.message = "git commit failed";
+            return r;
+        }
+    }
+    if (!push) {
+        r.ok = true;
+        r.message = "changes kept locally (no push)";
+        return r;
+    }
+    if (git(d, {"push"}, log) != 0) {
+        r.message = "upload failed: check your login / token (docs/sync.md). Results are safe locally; try again later.";
+        return r;
+    }
+    r.ok = true;
+    r.message = status.empty() ? "up to date - nothing new to upload"
+                               : "uploaded " + std::to_string(std::max(r.uploaded, 1)) +
+                                     " result(s). The report on GitHub updates in about a minute.";
+    return r;
 }
 
 // ================================================================ recommendation

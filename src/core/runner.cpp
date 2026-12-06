@@ -155,7 +155,7 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
     if (opt.minutes > 0 && ctx.profile.name == "stress") ctx.profile.sustained_s = opt.minutes * 60.0;
     const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
     ctx.threads = opt.threads ? opt.threads : hw;
-    ctx.self_exe = platform::self_exe_path();
+    ctx.self_exe = opt.noop_exe.empty() ? platform::self_exe_path() : opt.noop_exe;
     ctx.work_dir = opt.work_dir.empty() ? platform::default_work_dir() : opt.work_dir;
     ctx.log = log;
     std::error_code ec;
@@ -177,6 +177,8 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
     run["stress_s"] = ctx.profile.name == "stress" ? json::Value(ctx.profile.sustained_s) : json::Value();
     run["work_dir"] = ctx.work_dir;
     run["command_line"] = opt.command_line;
+    run["frontend"] = opt.frontend;
+    run["cancelled"] = false;
     doc["run"] = run;
     doc["system"] = system_snapshot(opt.power_sensor);
 
@@ -210,8 +212,16 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
     const auto selected = select_tests(opt);
     json::Value tests = json::Value::array();
     int idx = 0;
+    const int total = static_cast<int>(selected.size());
     for (const TestDef* def : selected) {
+        if (opt.cancel && opt.cancel->load()) {
+            doc["run"]["cancelled"] = true;
+            warnings.push_back("run was stopped after " + std::to_string(idx) + " of " + std::to_string(total) +
+                               " tests");
+            break;
+        }
         ++idx;
+        if (opt.on_test_start) opt.on_test_start(idx, total, *def);
         log("[" + std::to_string(idx) + "/" + std::to_string(selected.size()) + "] " + def->id + " - " +
             def->title);
         json::Value e = json::Value::object();
@@ -273,6 +283,7 @@ json::Value run_benchmark(const RunOptions& opt, const Logger& log) {
             if (def->id == "eff.sustained_retention") tr["throughput_mops"] = array_of(r.samples);
             e["traces"] = tr;
         }
+        if (opt.on_test_done) opt.on_test_done(idx, total, e);
         tests.push_back(e);
 
         if (ctx.profile.cooldown_s > 0 && idx < static_cast<int>(selected.size()))
