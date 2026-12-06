@@ -1,0 +1,173 @@
+// Small self-contained unit tests (no test framework needed).
+// SPDX-License-Identifier: MIT
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+#include "json.hpp"
+#include "platform.hpp"
+#include "result_tools.hpp"
+#include "runner.hpp"
+#include "scoring.hpp"
+#include "stats.hpp"
+
+using namespace tenbin;
+
+static int g_failures = 0;
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++g_failures;                                                    \
+        }                                                                    \
+    } while (0)
+
+static bool near(double a, double b, double eps = 1e-9) { return std::fabs(a - b) <= eps; }
+
+static void test_json_roundtrip() {
+    json::Value v = json::Value::object();
+    v["name"] = "Tenbin 天秤 \"quoted\"\n";
+    v["n"] = 42;
+    v["pi"] = 3.25;
+    v["none"] = nullptr;
+    v["flag"] = true;
+    v["list"].push_back(1);
+    v["list"].push_back(2.5);
+    v["nested"]["deep"]["x"] = -1e-3;
+    const std::string text = v.dump();
+    json::ParseError err;
+    json::Value back = json::parse(text, &err);
+    CHECK(err.message.empty());
+    CHECK(back.find("name")->as_string() == "Tenbin 天秤 \"quoted\"\n");
+    CHECK(back.find("n")->as_number() == 42);
+    CHECK(back.find("none")->is_null());
+    CHECK(back.find("flag")->as_bool());
+    CHECK(back.find("list")->as_array().size() == 2);
+    CHECK(near(back.at_path("nested.deep.x")->as_number(), -1e-3));
+    CHECK(back.dump() == text);
+
+    // Key order is preserved.
+    auto it = back.as_object().begin();
+    CHECK(it->first == "name");
+
+    // Copies are deep.
+    json::Value a = json::Value::object();
+    a["k"] = 1;
+    json::Value b = a;
+    b["k"] = 2;
+    CHECK(a.find("k")->as_number() == 1);
+}
+
+static void test_json_errors() {
+    json::ParseError err;
+    json::parse("{\"a\": }", &err);
+    CHECK(!err.message.empty());
+    err = {};
+    json::parse("[1, 2", &err);
+    CHECK(!err.message.empty());
+    err = {};
+    json::Value u = json::parse("\"\\u00e9\\ud83d\\ude00\"", &err);
+    CHECK(err.message.empty());
+    CHECK(u.as_string() == "\xC3\xA9\xF0\x9F\x98\x80");
+    json::Value nan = json::Value(std::nan(""));
+    CHECK(nan.dump(0) == "null");
+}
+
+static void test_stats() {
+    Summary s = summarize({1, 2, 3, 4, 5});
+    CHECK(s.n == 5);
+    CHECK(near(s.median, 3));
+    CHECK(near(s.mean, 3));
+    CHECK(near(s.min, 1) && near(s.max, 5));
+    CHECK(near(s.stddev, std::sqrt(2.5)));
+    CHECK(near(percentile({10, 20}, 0.5), 15));
+    CHECK(near(percentile({7}, 0.99), 7));
+    CHECK(near(slice_mean({1, 1, 1, 1, 1, 1, 1, 1, 9, 9}, 0.75, 1.0), (1 + 9 + 9) / 3.0));
+    CHECK(summarize({}).n == 0);
+}
+
+static void test_scoring() {
+    CHECK(near(test_score(200, 100, true), 2000));
+    CHECK(near(test_score(200, 100, false), 500));
+    CHECK(near(test_score(1e9, 1, true), 10000));   // clamped
+    CHECK(near(test_score(0, 1, true), 10));
+
+    json::Value tests = json::Value::array();
+    auto add = [&](const char* id, const char* cat, double value, double ref, const char* dir, const char* status) {
+        json::Value t = json::Value::object();
+        t["id"] = id;
+        t["category"] = cat;
+        t["value"] = value;
+        t["reference"] = ref;
+        t["direction"] = dir;
+        t["status"] = status;
+        t["stats"]["max"] = value * 2;
+        t["stats"]["min"] = value / 2;
+        tests.push_back(t);
+    };
+    add("a", "performance", 200, 100, "higher_is_better", "ok");   // 2000
+    add("b", "performance", 50, 100, "higher_is_better", "ok");    // 500
+    add("c", "responsiveness", 50, 100, "lower_is_better", "ok");  // 2000
+    add("d", "efficiency", 1, 1, "higher_is_better", "skipped");
+    json::Value s = compute_scores(tests);
+    CHECK(near(s.at_path("performance.value")->as_number(), 1000));  // geomean(2000, 500)
+    CHECK(near(s.at_path("performance.peak")->as_number(), 2000));   // geomean(4000, 1000)
+    CHECK(near(s.at_path("responsiveness.value")->as_number(), 2000));
+    CHECK(s.at_path("efficiency.value")->is_null());
+    CHECK(!s.at_path("efficiency.complete")->as_bool());
+    CHECK(s.at_path("performance.complete")->as_bool());
+}
+
+static void test_selection() {
+    RunOptions o;
+    o.profile = *profile_by_name("smoke");
+    o.only = {"cpu"};
+    auto sel = select_tests(o);
+    CHECK(sel.size() == 4);
+    o.only = {"cpu.int"};
+    CHECK(select_tests(o).size() == 2);
+    o.only = {"resp.timer_sleep"};
+    CHECK(select_tests(o).size() == 1);
+    o.only.clear();
+    o.categories = {Category::efficiency};
+    for (auto* t : select_tests(o)) CHECK(t->category == Category::efficiency);
+    o.categories.clear();
+    o.skip = {"eff", "fs"};
+    for (auto* t : select_tests(o)) CHECK(t->id.rfind("eff.", 0) != 0 && t->id.rfind("fs.", 0) != 0);
+}
+
+static void test_validate() {
+    CHECK(!validate_result(json::Value::object()).empty());
+    json::Value bad = json::parse("{\"format\":\"tenbin-result\",\"format_version\":99}");
+    bool found = false;
+    for (const auto& p : validate_result(bad))
+        if (p.find("format_version") != std::string::npos) found = true;
+    CHECK(found);
+}
+
+static void test_platform() {
+    CHECK(platform::trim("  a   b \n") == "a b");
+    CHECK(platform::fnv1a_hex("") == "cbf29ce484222325");
+    auto os = platform::os_info();
+    CHECK(os.find("family") && os.find("family")->is_string());
+    auto hw = platform::hardware_info();
+    CHECK(hw.find("fingerprint")->as_string().size() == 16);
+    CHECK(platform::read_cpu_times().has_value());
+    CHECK(platform::now_iso_utc().size() == 20);
+}
+
+int main() {
+    test_json_roundtrip();
+    test_json_errors();
+    test_stats();
+    test_scoring();
+    test_selection();
+    test_validate();
+    test_platform();
+    if (g_failures) {
+        std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::puts("all unit tests passed");
+    return 0;
+}

@@ -1,0 +1,110 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(Tenbin
+    VERSION 0.1.0
+    DESCRIPTION "Fair OS benchmark: responsiveness, idle efficiency, performance per watt"
+    HOMEPAGE_URL "https://github.com/SEJIN0523/Tenbin"
+    LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(TENBIN_BUILD_TESTS "Build unit tests" ON)
+option(TENBIN_PORTABLE "Static C++ runtime so the binary runs on any target OS install" ON)
+option(TENBIN_BUILD_GUI "Build the Qt 6 GUI (Phase 3, not yet available)" OFF)
+
+# ---------------------------------------------------------------- version info
+set(TENBIN_GIT_COMMIT "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} rev-parse --short=12 HEAD
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE _commit OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _rc ERROR_QUIET)
+    if(_rc EQUAL 0 AND _commit)
+        set(TENBIN_GIT_COMMIT "${_commit}")
+    endif()
+endif()
+if(CMAKE_CONFIGURATION_TYPES)
+    set(TENBIN_BUILD_TYPE "multi-config")
+else()
+    set(TENBIN_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
+endif()
+configure_file(src/core/version.hpp.in ${CMAKE_BINARY_DIR}/generated/version.hpp @ONLY)
+
+# ---------------------------------------------------------------- compiler flags
+# The same optimisation level everywhere and no -march=native: Tenbin compares
+# operating systems, so the binary must not be tuned to one machine.
+if(MSVC)
+    set(TENBIN_WARNINGS /W4 /permissive- /utf-8 /wd4996)
+    if(TENBIN_PORTABLE)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+else()
+    set(TENBIN_WARNINGS -Wall -Wextra -Wpedantic)
+    # CMake defaults to -O3 for GCC/Clang Release; use -O2 to match MSVC /O2.
+    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+endif()
+
+find_package(Threads REQUIRED)
+
+# ---------------------------------------------------------------- engine library
+add_library(tenbin_core STATIC
+    src/core/json.cpp
+    src/core/stats.cpp
+    src/core/platform_common.cpp
+    src/core/telemetry.cpp
+    src/core/benchmarks.cpp
+    src/core/scoring.cpp
+    src/core/runner.cpp
+    src/core/result_tools.cpp)
+if(WIN32)
+    target_sources(tenbin_core PRIVATE src/core/platform_windows.cpp)
+    target_link_libraries(tenbin_core PUBLIC powrprof setupapi advapi32)
+    target_compile_definitions(tenbin_core PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
+elseif(UNIX AND NOT APPLE)
+    target_sources(tenbin_core PRIVATE src/core/platform_linux.cpp)
+else()
+    message(FATAL_ERROR "Tenbin supports Linux and Windows")
+endif()
+target_include_directories(tenbin_core PUBLIC src/core ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(tenbin_core PUBLIC Threads::Threads)
+target_compile_options(tenbin_core PRIVATE ${TENBIN_WARNINGS})
+
+# ---------------------------------------------------------------- CLI
+add_executable(tenbin src/cli/main.cpp)
+target_link_libraries(tenbin PRIVATE tenbin_core)
+target_compile_options(tenbin PRIVATE ${TENBIN_WARNINGS})
+if(TENBIN_PORTABLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    # One binary for Fedora Kinoite, Debian 13 and anything else with glibc.
+    target_link_options(tenbin PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+
+include(GNUInstallDirs)
+install(TARGETS tenbin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# ---------------------------------------------------------------- tests
+if(TENBIN_BUILD_TESTS)
+    enable_testing()
+    add_executable(tenbin_tests tests/unit_tests.cpp)
+    target_link_libraries(tenbin_tests PRIVATE tenbin_core)
+    target_compile_options(tenbin_tests PRIVATE ${TENBIN_WARNINGS})
+    add_test(NAME unit COMMAND tenbin_tests)
+
+    # End-to-end: a tiny run must produce a file that passes validation.
+    set(_smoke ${CMAKE_BINARY_DIR}/smoke-result.json)
+    add_test(NAME cli_smoke_run
+        COMMAND tenbin run --profile smoke --no-settle --skip fs.seq_write --out ${_smoke}
+                --work-dir ${CMAKE_BINARY_DIR}/work --label ctest --tag ci)
+    add_test(NAME cli_smoke_validate COMMAND tenbin validate ${_smoke})
+    set_tests_properties(cli_smoke_validate PROPERTIES DEPENDS cli_smoke_run)
+    add_test(NAME cli_compare COMMAND tenbin compare ${_smoke} ${_smoke})
+    set_tests_properties(cli_compare PROPERTIES DEPENDS cli_smoke_run)
+endif()

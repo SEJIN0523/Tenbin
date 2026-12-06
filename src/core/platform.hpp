@@ -1,0 +1,83 @@
+// Tenbin - thin OS abstraction. One implementation per OS:
+// platform_linux.cpp and platform_windows.cpp.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+
+namespace tenbin::platform {
+
+// ------------------------------------------------------------ static info
+json::Value os_info();         // family, name, version, build, kernel, desktop ...
+json::Value hardware_info();   // cpu, memory, board, product, fingerprint
+json::Value power_state();     // source (ac / battery / unknown), battery_percent
+json::Value power_mode();      // normalized name + raw OS details
+
+// x86 CPUID brand string, trimmed; empty on other architectures.
+std::string cpuid_brand();
+
+// ------------------------------------------------------------ live sensors
+struct CpuTimes {
+    std::uint64_t busy = 0;   // platform units; only ratios are meaningful
+    std::uint64_t total = 0;
+};
+std::optional<CpuTimes> read_cpu_times();
+// System-wide busy percentage between two readings.
+double cpu_busy_percent(const CpuTimes& a, const CpuTimes& b);
+
+std::optional<double> cpu_freq_mhz();     // average of current core clocks
+std::optional<double> cpu_temp_c();       // package / Tctl temperature
+std::string cpu_temp_source();            // where the temperature comes from, or ""
+std::string cpu_freq_source();
+
+// Power sensors are optional: everything else works without one.
+class PowerSensor {
+public:
+    virtual ~PowerSensor() = default;
+    virtual std::string method() const = 0;   // "rapl", "battery", ...
+    virtual std::string scope() const = 0;    // "cpu-package", "system-battery"
+    // True when the sensor is a cumulative energy counter (exact integration).
+    virtual bool cumulative() const = 0;
+    // Cumulative energy in joules (monotonic; wrap handled by the sensor).
+    virtual std::optional<double> read_energy_j() { return std::nullopt; }
+    // Instantaneous power in watts.
+    virtual std::optional<double> read_power_w() { return std::nullopt; }
+};
+
+struct SensorProbe {
+    std::unique_ptr<PowerSensor> sensor;   // nullptr: no usable sensor
+    std::vector<std::string> notes;        // why a sensor was or was not used
+};
+// preference: "auto", "none", "rapl", "battery"
+SensorProbe open_power_sensor(const std::string& preference);
+
+// ------------------------------------------------------------ process / io
+std::string self_exe_path();
+// Starts `exe args...`, waits for it, returns true on exit code 0.
+bool spawn_and_wait(const std::string& exe, const std::vector<std::string>& args);
+// fflush + fsync / _commit so the data reaches the device.
+bool flush_to_disk(std::FILE* f);
+void prepare_console();   // UTF-8 output on Windows; no-op elsewhere
+std::string temp_dir();
+// Directory for file-system tests: on real storage, not tmpfs
+// (Fedora and Debian 13 mount /tmp as tmpfs).
+std::string default_work_dir();
+std::string filesystem_type(const std::string& path);   // "ext4", "btrfs", "NTFS", ...
+std::string now_iso_utc();
+// Memory straight from the OS (mmap / VirtualAlloc), bypassing the C heap,
+// so that first-touch page faults are really measured.
+void* os_alloc(std::size_t bytes);
+void os_free(void* p, std::size_t bytes);
+
+// ------------------------------------------------------------ helpers
+std::string fnv1a_hex(const std::string& s);
+std::string trim(std::string s);
+
+}  // namespace tenbin::platform

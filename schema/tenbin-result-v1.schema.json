@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/SEJIN0523/Tenbin/main/schema/tenbin-result-v1.schema.json",
+  "title": "Tenbin result, format v1",
+  "description": "One benchmark run of Tenbin on one OS install. See docs/result-format.md.",
+  "type": "object",
+  "required": ["format", "format_version", "tool", "run", "system", "conditions", "tests", "scores"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "tenbin-result" },
+    "format_version": { "const": 1 },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version", "git_commit", "compiler", "build_type", "arch"],
+      "properties": {
+        "name": { "const": "tenbin" },
+        "version": { "type": "string" },
+        "git_commit": { "type": "string" },
+        "compiler": { "type": "string" },
+        "build_type": { "type": "string" },
+        "arch": { "type": "string" }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["id", "started_at", "finished_at", "duration_s", "profile", "label", "tags",
+                   "power_mode_label", "threads", "work_dir", "command_line"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": ["string", "null"], "format": "date-time" },
+        "duration_s": { "type": ["number", "null"], "minimum": 0 },
+        "profile": { "enum": ["smoke", "quick", "standard", "full"] },
+        "label": { "type": ["string", "null"] },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "power_mode_label": { "type": ["string", "null"] },
+        "threads": { "type": "integer", "minimum": 1 },
+        "work_dir": { "type": "string" },
+        "command_line": { "type": "string" }
+      }
+    },
+    "system": {
+      "type": "object",
+      "required": ["os", "hardware", "power", "sensors"],
+      "properties": {
+        "os": {
+          "type": "object",
+          "required": ["family", "name", "pretty_name", "id", "version", "build", "kernel", "update_marker"],
+          "properties": {
+            "family": { "enum": ["linux", "windows"] },
+            "name": { "$ref": "#/$defs/nstring" },
+            "pretty_name": { "$ref": "#/$defs/nstring" },
+            "id": { "$ref": "#/$defs/nstring" },
+            "id_like": { "$ref": "#/$defs/nstring" },
+            "version": { "$ref": "#/$defs/nstring" },
+            "variant": { "$ref": "#/$defs/nstring" },
+            "build": { "$ref": "#/$defs/nstring" },
+            "kernel": { "$ref": "#/$defs/nstring" },
+            "kernel_version": { "$ref": "#/$defs/nstring" },
+            "arch": { "$ref": "#/$defs/nstring" },
+            "desktop": { "$ref": "#/$defs/nstring" },
+            "session_type": { "$ref": "#/$defs/nstring" },
+            "details": { "type": "object" },
+            "update_marker": { "type": "string", "pattern": "^[0-9a-f]{16}$" }
+          }
+        },
+        "hardware": {
+          "type": "object",
+          "required": ["cpu", "fingerprint"],
+          "properties": {
+            "cpu": {
+              "type": "object",
+              "required": ["model", "logical_cores"],
+              "properties": {
+                "model": { "$ref": "#/$defs/nstring" },
+                "vendor": { "$ref": "#/$defs/nstring" },
+                "logical_cores": { "type": "integer", "minimum": 1 },
+                "physical_cores": { "type": ["integer", "null"] }
+              }
+            },
+            "memory_bytes": { "type": "number" },
+            "system_vendor": { "$ref": "#/$defs/nstring" },
+            "product_name": { "$ref": "#/$defs/nstring" },
+            "board_vendor": { "$ref": "#/$defs/nstring" },
+            "board_name": { "$ref": "#/$defs/nstring" },
+            "bios_version": { "$ref": "#/$defs/nstring" },
+            "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" }
+          }
+        },
+        "power": {
+          "type": "object",
+          "required": ["source", "has_battery", "battery_percent", "mode"],
+          "properties": {
+            "source": { "enum": ["ac", "battery", "unknown"] },
+            "has_battery": { "type": "boolean" },
+            "battery_percent": { "type": ["number", "null"] },
+            "mode": {
+              "type": "object",
+              "required": ["name", "details"],
+              "properties": {
+                "name": { "enum": ["power-saver", "balanced", "performance", "unknown"] },
+                "details": { "type": "object" }
+              }
+            }
+          }
+        },
+        "sensors": {
+          "type": "object",
+          "required": ["power", "temperature", "frequency"],
+          "properties": {
+            "power": {
+              "type": "object",
+              "required": ["available", "method", "scope", "notes"],
+              "properties": {
+                "available": { "type": "boolean" },
+                "method": { "enum": ["rapl", "battery", null] },
+                "scope": { "enum": ["cpu-package", "system-battery", null] },
+                "notes": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "temperature": { "type": "object", "required": ["available", "source"] },
+            "frequency": { "type": "object", "required": ["available", "source"] }
+          }
+        }
+      }
+    },
+    "conditions": {
+      "type": "object",
+      "required": ["background_cpu_percent", "start_temp_c", "end_temp_c", "warnings"],
+      "properties": {
+        "background_cpu_percent": { "type": ["number", "null"] },
+        "start_temp_c": { "type": ["number", "null"] },
+        "end_temp_c": { "type": ["number", "null"] },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "tests": { "type": "array", "items": { "$ref": "#/$defs/test" } },
+    "scores": {
+      "type": "object",
+      "required": ["scoring_version", "performance", "efficiency", "responsiveness"],
+      "properties": {
+        "scoring_version": { "const": 1 },
+        "performance": { "$ref": "#/$defs/category_score" },
+        "efficiency": { "$ref": "#/$defs/category_score" },
+        "responsiveness": { "$ref": "#/$defs/category_score" }
+      }
+    }
+  },
+  "$defs": {
+    "nstring": { "type": ["string", "null"] },
+    "nnumber": { "type": ["number", "null"] },
+    "numbers": { "type": "array", "items": { "type": ["number", "null"] } },
+    "category_score": {
+      "type": "object",
+      "required": ["value", "tests_used", "tests_total", "complete"],
+      "properties": {
+        "value": { "$ref": "#/$defs/nnumber" },
+        "tests_used": { "type": "integer", "minimum": 0 },
+        "tests_total": { "type": "integer", "minimum": 0 },
+        "complete": { "type": "boolean" },
+        "peak": { "$ref": "#/$defs/nnumber" },
+        "power_based": { "type": "boolean" }
+      }
+    },
+    "test": {
+      "type": "object",
+      "required": ["id", "category", "title", "unit", "direction", "reference", "status", "message", "value",
+                   "value_stat", "score", "stats", "samples", "duration_s", "energy_j", "avg_power_w", "extra"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z]+(\\.[a-z_]+)+$" },
+        "category": { "enum": ["performance", "efficiency", "responsiveness"] },
+        "title": { "type": "string" },
+        "unit": { "type": "string" },
+        "direction": { "enum": ["higher_is_better", "lower_is_better"] },
+        "reference": { "type": "number", "exclusiveMinimum": 0 },
+        "status": { "enum": ["ok", "skipped", "failed"] },
+        "skip_reason": { "type": "string" },
+        "message": { "$ref": "#/$defs/nstring" },
+        "value": { "$ref": "#/$defs/nnumber" },
+        "value_stat": { "enum": ["median", "mean", "p95", "derived", null] },
+        "score": { "$ref": "#/$defs/nnumber" },
+        "stats": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["n", "min", "max", "mean", "median", "stddev", "cv", "p05", "p95", "p99"],
+              "additionalProperties": { "type": "number" }
+            }
+          ]
+        },
+        "samples": { "$ref": "#/$defs/numbers" },
+        "duration_s": { "type": "number", "minimum": 0 },
+        "energy_j": { "$ref": "#/$defs/nnumber" },
+        "avg_power_w": { "$ref": "#/$defs/nnumber" },
+        "extra": { "type": "object" },
+        "traces": {
+          "type": "object",
+          "required": ["t_s", "cpu_busy_percent"],
+          "properties": {
+            "t_s": { "$ref": "#/$defs/numbers" },
+            "cpu_busy_percent": { "$ref": "#/$defs/numbers" },
+            "freq_mhz": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/numbers" }] },
+            "temp_c": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/numbers" }] },
+            "power_w": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/numbers" }] },
+            "throughput_mops": { "$ref": "#/$defs/numbers" }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "ok" } } },
+          "then": { "properties": { "value": { "type": "number" }, "stats": { "type": "object" } } }
+        }
+      ]
+    }
+  }
+}

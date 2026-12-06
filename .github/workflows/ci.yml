@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          if [ "${{ matrix.compiler }}" = clang ]; then CXX=clang++; else CXX=g++; fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=$CXX
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Unit and end-to-end tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Smoke run (full test list)
+        run: |
+          ./build/tenbin info
+          ./build/tenbin run --profile smoke --no-settle --label "CI ${{ matrix.compiler }}" --tag ci \
+            --out results/linux-${{ matrix.compiler }}.json
+          ./build/tenbin validate results/linux-${{ matrix.compiler }}.json
+
+      - name: Check against the JSON schema
+        run: |
+          python3 -m pip install --quiet jsonschema
+          python3 tools/check_schema.py results/*.json
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenbin-linux-x86_64-${{ matrix.compiler }}
+          path: |
+            build/tenbin
+            results/*.json
+
+  windows:
+    name: Windows (${{ matrix.toolset }})
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        toolset: [msvc, clangcl]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          if ("${{ matrix.toolset }}" -eq "clangcl") {
+            cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -T ClangCL
+          } else {
+            cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          }
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Unit and end-to-end tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Smoke run (full test list)
+        shell: pwsh
+        run: |
+          .\build\Release\tenbin.exe info
+          .\build\Release\tenbin.exe run --profile smoke --no-settle --label "CI ${{ matrix.toolset }}" --tag ci `
+            --out results\windows-${{ matrix.toolset }}.json
+          .\build\Release\tenbin.exe validate results\windows-${{ matrix.toolset }}.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Check against the JSON schema
+        shell: pwsh
+        run: |
+          python -m pip install --quiet jsonschema
+          python tools/check_schema.py (Get-ChildItem results\*.json).FullName
+
+      - name: Upload (portable EXE)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenbin-windows-x64-${{ matrix.toolset }}
+          path: |
+            build/Release/tenbin.exe
+            results/*.json

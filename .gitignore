@@ -1,0 +1,16 @@
+# build trees
+/build*/
+/out/
+CMakeUserPresets.json
+compile_commands.json
+
+# local results
+/tenbin-results/
+/results/
+
+# editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
